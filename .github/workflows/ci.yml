@@ -1,0 +1,51 @@
+name: ci
+
+# Every push to main and every pull request: the rules for a public repository, the page's tests, and two equal builds.
+# Once a day the same against goosecoin's own main, as an early warning: nothing is published from it.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 11 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  page:
+    name: Page and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # actions/checkout v4.2.2, pinned to its commit. submodules: true is goosecoin alone, without its own submodules
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: The pin is a commit of goosecoin's main, or of a wallet release
+        working-directory: goosecoin
+        run: |
+          pin=$(git rev-parse HEAD)
+          git fetch --quiet --filter=blob:none --unshallow origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/goosecoin-wallet-*:refs/tags/goosecoin-wallet-*' \
+            || git fetch --quiet --filter=blob:none origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/goosecoin-wallet-*:refs/tags/goosecoin-wallet-*'
+          git merge-base --is-ancestor "$pin" origin/main || [ -n "$(git tag --points-at "$pin" -l 'goosecoin-wallet-*')" ] \
+            || { echo "::error::goosecoin is pinned at $pin, which is neither"; exit 1; }
+      - name: Goosecoin's newest main in place of the pin (the daily run only)
+        if: github.event_name == 'schedule'
+        run: git -C goosecoin checkout --quiet origin/main && git -C goosecoin log -1 --oneline
+      - name: Repository policy
+        run: python3 -I goosecoin/tools/repo_policy.py .
+      - name: Tests against the built page
+        run: node --version && sh tests/run.sh
+      - name: Build twice and compare
+        run: |
+          python3 build.py --out "$RUNNER_TEMP/a"
+          python3 build.py --out "$RUNNER_TEMP/b"
+          diff -r "$RUNNER_TEMP/a" "$RUNNER_TEMP/b"
+          cd "$RUNNER_TEMP/a" && sha256sum -c --quiet SHA256SUMS && sha256sum SHA256SUMS | tee -a "$GITHUB_STEP_SUMMARY"

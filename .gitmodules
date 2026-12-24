@@ -1,0 +1,3 @@
+[submodule "goosecoin"]
+	path = goosecoin
+	url = https://github.com/plzgib/goosecoin

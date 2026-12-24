@@ -1,0 +1,7 @@
+dist/
+dist.building/
+tests/.page/
+tests/.page.building/
+node_modules
+__pycache__/
+*.pyc

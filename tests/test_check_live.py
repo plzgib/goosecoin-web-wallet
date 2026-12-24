@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""web/check_live.py against a page on this computer: it passes the built page, and fails when one byte of a file is
+"""check_live.py against a page on this computer: it passes the built page, and fails when one byte of a file is
 changed, a file is missing, sent on elsewhere, cut short or of the wrong type, or a header is missing or comes twice.
-Also web/build.py --node: the page's own policy names that node. Python 3 only: python3 web/tests/test_check_live.py"""
+Also build.py --node: the page's own policy names that node. Python 3 only: python3 tests/test_check_live.py"""
 import functools
 import http.server
 import json

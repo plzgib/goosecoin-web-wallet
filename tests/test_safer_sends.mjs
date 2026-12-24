@@ -2,19 +2,18 @@
 // for some cases, the real screens of ui/app.js) with stand-ins for the browser, the FakeNode behind fetch, and a clock
 // the test moves. Each tab is its own copy of the page; all of them share the storage, the Web Locks and the node.
 //
-//   sh web/tests/run.sh          or, against another copy of the source:  node web/tests/test_safer_sends.mjs ROOT
+//   sh tests/run.sh          or, against another built page:  node tests/test_safer_sends.mjs PAGE
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
-import * as W from '../src/wallet-core.js';
+import * as W from './.page/wallet-core.js';
 import { FakeNode } from './fake-node.mjs';
 
-const WEB = join(dirname(fileURLToPath(import.meta.url)), '..');
-const ROOT = process.argv[2] || join(WEB, '..');
-const SRC = join(ROOT, 'web', 'src'), UI = join(ROOT, 'node', 'crates', 'goose-wallet-app', 'ui');
+const HERE = dirname(fileURLToPath(import.meta.url)), ROOT = join(HERE, '..', 'goosecoin');
+const SRC = process.argv[2] || join(HERE, '.page'), UI = join(ROOT, 'node', 'crates', 'goose-wallet-app', 'ui');
 const NET = 'goosecoin-3-test', CHAIN = '11'.repeat(32), PW = 'correct horse battery', COIN = 100000000n, MIN = 60000;
 const KEY = (k) => `goose-web/${NET}/${k}`;
 
@@ -64,7 +63,7 @@ const stage = mkdtempSync(join(tmpdir(), 'goose-web-sends-'));
 writeFileSync(join(stage, 'package.json'), '{"type":"module"}\n');
 for (const f of ['goose-web.js', 'wallet-core.js', 'reads.js']) cpSync(join(SRC, f), join(stage, f));
 writeFileSync(join(stage, 'net.js'), `export default ${JSON.stringify({ net: NET, chainId: CHAIN, node: 'https://node.example', minFee: '1000000', genesisTime: 1700000000, version: 'test' })};\n`);
-symlinkSync(join(WEB, 'vendor'), join(stage, 'node_modules'), 'junction');
+symlinkSync(join(ROOT, 'web', 'vendor'), join(stage, 'node_modules'), 'junction');
 
 // One more tab of the wallet. call() answers the command's answer, or { error, code } when it is refused.
 async function tab() {

@@ -4,17 +4,17 @@
 // reaches localStorage and that the page breaks no Content-Security-Policy rule. Start the node as a goose pool
 // (--pool-name, --pool-operator) so the Pool tab has numbers.
 //
-//   node web/tests/browser.mjs PAGE_URL NODE_URL NODE_COMMAND...
+//   node tests/browser.mjs PAGE_URL NODE_URL NODE_COMMAND...
 //
-// PAGE_URL serves a build made with web/build.py --net rehearsal --chain-id ... --genesis-time ... --node NODE_URL. NODE_COMMAND starts a
+// PAGE_URL serves a build made with build.py --net rehearsal --chain-id ... --genesis-time ... --node NODE_URL. NODE_COMMAND starts a
 // goosenode for that rehearsal; "{MINE}" in it becomes the new wallet's address in hex. Never run it on goosecoin-main.
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 const { chromium } = createRequire(import.meta.url)('playwright');
-import * as W from '../src/wallet-core.js';
+import * as W from './.page/wallet-core.js';
 
 const [pageUrl, nodeUrl, ...nodeCmd] = process.argv.slice(2);
-if (!nodeCmd.length) { console.error('usage: node web/tests/browser.mjs PAGE_URL NODE_URL NODE_COMMAND...'); process.exit(2); }
+if (!nodeCmd.length) { console.error('usage: node tests/browser.mjs PAGE_URL NODE_URL NODE_COMMAND...'); process.exit(2); }
 const PW = 'correct horse battery staple';
 let ok = 0, bad = 0, node = null;
 const check = (cond, what) => { if (cond) { ok++; console.log('ok  ', what); } else { bad++; console.error('FAIL', what); } };

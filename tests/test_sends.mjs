@@ -1,10 +1,10 @@
 // The web wallet's list of sends (src/goose-web.js, the page's own code) against a small made-up node: one line per
 // send, and the next number behind a node that fell back (old lines and settled sends aside). The page's clock, timers and storage are stand-ins; nothing leaves this process.
 //
-//   sh web/tests/run.sh
+//   sh tests/run.sh
 import { register } from 'node:module';
 import { argon2id } from '@noble/hashes/argon2.js';
-import * as W from '../src/wallet-core.js';
+import * as W from './.page/wallet-core.js';
 
 const NET = { net: 'goosecoin-3-test', chainId: '11'.repeat(32), node: 'http://node.test', minFee: '1000', genesisTime: 1700000000, version: '0.0.0' };
 let ok = 0, bad = 0;
@@ -67,7 +67,7 @@ put('setInterval', (fn, ms) => { timers.push({ fn, ms }); return 0; });
 const module = (code) => 'data:text/javascript,' + encodeURIComponent(code);
 register(module(`export const resolve = (s, c, next) => (s === './net.js'
   ? { url: ${JSON.stringify(module(`export default ${JSON.stringify(NET)};`))}, shortCircuit: true } : next(s, c));`));
-await import('../src/goose-web.js');
+await import('./.page/goose-web.js');
 const G = window.goose, tick = timers.find((t) => t.ms === 15000).fn;
 const landed = [], refused = [];
 G.on('landed', (e) => landed.push(e.id));

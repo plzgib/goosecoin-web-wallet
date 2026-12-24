@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Checks what a web wallet's host sends to this computer, now, against the page this repository builds.
 
-    python3 web/build.py && python3 web/check_live.py https://the.page.example/ [web/dist]
+    python3 build.py && python3 check_live.py https://the.page.example/ [dist]
 
 It fetches the address itself and every file in the build's SHA256SUMS: each must come from the address asked, be the
-built file, byte for byte, with its own content type, and with every header of web/vercel.json, once. It prints each
+built file, byte for byte, with its own content type, and with every header of vercel.json, once. It prints each
 difference and ends with 1 if there is one. It does not show what the host sends to others or at another time, and it
 does not look for files or headers beyond those lists. Python 3 only.
 """

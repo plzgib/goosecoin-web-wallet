@@ -1,71 +1,66 @@
-# The web wallet (issue #116)
+# The goosecoin web wallet
 
-The goosecoin wallet as a web page: the desktop wallet's own screens (`node/crates/goose-wallet-app/ui`) with a
-browser `window.goose` (see `UI-CONTRACT.md`) in place of the app's backend. Keys are made, kept and used only in
-the browser; only the sealed key file is stored, and nothing secret is ever sent anywhere.
-
-It is being built in small steps:
-
-| Step | What | State |
-|---|---|---|
-| 1 | Key code: keys, 24 words (and the optional passphrase), addresses, the key file, signed sends | here |
-| 2 | The page: the screens, a browser `window.goose`, the build, the Content-Security-Policy | here |
-| 2b | Pool, Leaderboard and Explorer tabs, signed messages | here |
-| 3 | Activity: what reached or left the wallet's address, on any device | here |
+The goosecoin wallet as a web page: the desktop wallet's own screens with a browser `window.goose` in place of the app's
+backend. Keys are made, kept and used only in the browser; only the sealed key file is stored, and nothing secret is ever
+sent anywhere.
 
 ```
-web/
-  build.py                 builds the page into web/dist (Python 3, no npm, no network)
-  vercel.json              the headers the host sends with every file, and how it builds the page
-  check_live.py            checks what a page's host sends this computer against a build: each listed file and header
-  src/goose-web.js         the browser window.goose: the wallet commands of UI-CONTRACT.md
-  src/kdf-worker.js        Argon2id for the key file, off the page's thread
-  src/web.css              hides what only the desktop does (mining, science, its own node, updates, reports, quit)
-  src/wallet-core.js       the key code; the same bytes as node/crates/goose-wallet and goose-rules; signed messages
-  src/reads.js             the Explorer's blocks (checked) and the goose pool's numbers (cleaned), as the desktop reads them
-  vendor/                  the outside JavaScript it uses, unchanged, with VENDOR.json (versions, SHA-256 of every file)
-  tools/vendor.mjs         copies those files from an npm install, or checks them (--check)
-  tests/test_core.mjs      the key code against spec/vectors/prim and against the Rust wallet's own output
-  tests/vectors/wallet.jsonl   that output: cargo run -q -p goose-wallet --example web_vectors (in node/)
-  tests/vectors/web-keyfiles.json   key files this code wrote, opened by node/crates/goose-wallet/tests/web_keyfile.rs
-  tests/test_reads.mjs     blocks against spec/vectors/cases, signed messages, the pool's numbers (backend.rs's own cases)
-  tests/vectors/web-messages.json   messages this code signed and its text rules, checked by goose-wallet/tests/web_message.rs
-  tests/test_sends.mjs     the page's sends against a made-up node: one line per send, and the next number behind a node that fell back
-  tests/fake-node.mjs      a node in memory for the tests: accounts, a waiting list, blocks, and ways to be wrong
-  tests/test_safer_sends.mjs   sends, locks, tabs and Activity against that node, with a clock the test moves (plain Node)
-  tests/test_rtl.mjs       amounts and addresses in Arabic and Urdu read left to right (the UI both wallets share)
-  tests/test_words.mjs     the screens' joined messages (sent, landed, refused, a wrong password) in every language pack
-  tests/run.sh             runs the checks with Node 20 or newer
-  tests/test_check_live.py that check against a page on this computer: right, and a changed, missing, moved, cut or wrongly typed file,
-                           a missing or doubled header; and build.py --node
-  tests/browser.mjs        the page in Chromium against a local rehearsal node (make, mine, send, lock, unlock)
+git clone https://github.com/plzgib/goosecoin-web-wallet && cd goosecoin-web-wallet
+git submodule update --init goosecoin
+python3 build.py            the page in dist/, ready for a static host (Python 3 only: no npm, no network)
+sh tests/run.sh             the tests (Node 20 or newer)
 ```
+
+## What is here, and what is goosecoin's
+
+`goosecoin/` is the coin's own repository (<https://github.com/plzgib/goosecoin>) at one fixed commit, a git submodule. It is
+used as it is and never copied. Its own submodules are not needed here.
+
+| From `goosecoin/` | What |
+|---|---|
+| `node/crates/goose-wallet-app/ui` | the desktop wallet's screens and the ten languages |
+| `node/crates/goose-wallet-app/UI-CONTRACT.md` | the commands the screens ask for |
+| `web/src` | the key code and the block reader, tested there against the desktop wallet and the chain's vectors |
+| `web/vendor` | the outside JavaScript, unchanged, with the SHA-256 of every file |
+
+| Here | What |
+|---|---|
+| `src/goose-web.js` | the browser `window.goose`: the wallet commands of UI-CONTRACT.md |
+| `src/kdf-worker.js` | Argon2id for the key file, off the page's thread |
+| `src/web.css` | hides what only the desktop does (mining, science, its own node, updates, reports, quit) |
+| `build.py` | builds the page |
+| `vercel.json` | the headers the host sends with every file |
+| `check_live.py` | checks what a page's host sends this computer against a build |
+| `RELEASE` | this page's own release count on the pinned wallet version (0: none yet) |
+| `tests/` | sends, locks, tabs and Activity against a made-up node; the words; the check of a live page; the page in Chromium |
+
+A change to the screens, a language or the key code is made in goosecoin. A new sentence in `src/goose-web.js` needs its words
+in goosecoin's language packs: until they are there it stands in `WAITING` in `tests/test_words.mjs` and shows in English.
 
 ## The page
 
-```
-python3 web/build.py            goosecoin-main through the goose pool's node: web/dist, ready for a static host
-```
+`dist/` is the desktop's `ui/` (without `dev/`) plus the shared browser code, this repository's `src/`, `net.js` (the network,
+its CHAIN_ID and the node, written by the build) and an `index.html` with a Content-Security-Policy: scripts and workers only
+from the page's own site (and the hash of its import map), connections only to the one node, no frames, forms or base changes.
+The policy is written once, in `vercel.json`, for the host to send as a header; the build puts the same policy in the page (for
+`--node`, with that node), without `frame-ancestors 'none'`, which a page cannot set for itself. The build stops when the
+policy does not fit, a vendored file is not the listed one, or a script imports a file that is not in the page. `SHA256SUMS`
+lists every file.
 
-`web/dist` is the desktop's `ui/` (without `dev/`) plus `goose-web.js`, the vendored files, `net.js` (the network,
-its CHAIN_ID and the node, written by the build) and an `index.html` with a Content-Security-Policy: scripts and
-workers only from the page's own site (and the hash of its import map), connections only to the one node, no
-frames, forms or base changes. The policy is written once, in `web/vercel.json`, for the host to send as a header;
-the build puts the same policy in the page (for `--node`, with that node), without `frame-ancestors 'none'`, which
-a page cannot set for itself, and stops if the policy lacks the import map's hash or the node. `SHA256SUMS` lists
-every file of the page.
-
-Two builds of one commit are file for file the same, so anyone can compare a page on the internet with this code.
-Check out the version the page shows (Settings; a release's tag is `goosecoin-wallet-` and that version), then:
+Two builds of one commit are file for file the same, so anyone can compare a page on the internet with this code. Check out the
+version the page shows (Settings; `1.0.6-1` is the tag `web-wallet-1.0.6-1`), then:
 
 ```
-python3 web/build.py && python3 web/check_live.py https://the.page.example/
+git submodule update --init goosecoin && python3 build.py && python3 check_live.py https://the.page.example/
 ```
 
-It fetches every file in `web/dist/SHA256SUMS` and fails if one is not the built file, is sent on from another
-address, has the wrong content type, or does not come with each header of `web/vercel.json`, once. That shows what
-the host sent to this computer just now. It does not show what the host sends to other people or at another time,
-and it does not look for files or headers beyond those two lists.
+A page that shows a version without a count, like `1.0.6`, was built before this repository had releases: at the tag
+`goosecoin-wallet-1.0.6` of goosecoin, `web/build.py` and `web/check_live.py` do the same.
+
+The check fetches every file in `dist/SHA256SUMS` and fails if one is not the built file, is sent on from another address, has
+the wrong content type, or does not come with each header of `vercel.json`, once. That shows what the host sent to this computer
+just now. It does not show what the host sends to other people or at another time, and it does not look for files or headers
+beyond those two lists.
 
 What the page keeps, in this browser's localStorage only: the sealed key file (the same file as the desktop's), the
 address book, and the wallet's own sends (signed bytes and status). The key is opened into memory on unlock and dropped
@@ -106,23 +101,12 @@ number and never write over each other's list. A browser without Web Locks sends
 everything else works there. A public node from 1.0.6 on lets a page read its answer to `POST /api/tx`: reading it would
 show a refusal at once.
 
-Hosting (for the maintainer to decide):
-
-- Publish the page only from the tagged commit of a release (`goosecoin-wallet-` and its version). The check above
-  goes by the version the page shows, so anyone who compares a page built from another commit is told it differs.
-- Give the page an origin of its own (its own host name). localStorage, and so the sealed key file, is shared by
-  every page of an origin: other pages on the same site could read the sealed file and try passwords offline.
-- The host must send the headers of `web/vercel.json`: a page cannot forbid framing itself (the page also refuses to
-  run in a frame). A host that does not read that file needs the same headers set its own way.
-- Browsers may clear a site's storage (Safari after some weeks without a visit). The page asks to keep it, but the
-  24 words and a key file copy are the way back: the screens already ask for both.
-
 The Explorer shows a block only when its id is the hash of its own header, its body is the one the header's body
 root names (a check the desktop's light mode does not make), its content is in range (as the desktop's `decode_block`)
 and it is the block asked for. That ties what it shows to the block id the node gives; it does not prove the block is
 on the real chain (no proof of work, parent or signature is checked, as in the desktop's light mode), so the Explorer,
 like the balance, is what the goose pool's node says. From the pool's pages only numbers, addresses that read and
-short cleaned team and worker names reach the screens, cut down as the desktop wallet does (`reads.js`, ported from
+short cleaned team and worker names reach the screens, cut down as the desktop wallet does (goosecoin's `web/src/reads.js`, ported from
 `backend.rs`). Two small differences come from the browser's JSON reader: a whole number written as `5.0` reads 5
 (the desktop reads 0), and a number too big for a double reads as missing (the desktop refuses the whole page).
 
@@ -130,7 +114,7 @@ A public node from 1.0.6 on sends CORS headers on all its answers under `/api/` 
 older node the browser hides a refusal (too busy, or a node with no pool pages), and the web wallet says "did not
 answer" where the desktop names it.
 
-Signed messages (Settings) are made and checked in the page, in the desktop's format (`node/docs/SIGNED-MESSAGES.md`):
+Signed messages (Settings) are made and checked in the page, in the desktop's format (`goosecoin/node/docs/SIGNED-MESSAGES.md`):
 the same proof, byte for byte, from the same key and random bytes. Nothing is sent anywhere.
 
 Activity joins the newest 30 blocks that hold a send from or to the wallet's address with this wallet's own sends as
@@ -146,76 +130,38 @@ has no line for them.
 Not on the web yet: mining, science, updates and bug reports stay in the desktop wallet; the Pool tab shows the pool,
 not this computer.
 
+## Publishing (the maintainer's yes, each time)
+
+- **Only from a release tag of this repository**, `web-wallet-<wallet version>-<count>`, made by the maintainer. `RELEASE` holds
+  the same count. The tag's commit is on `main`, or on a `fix/` branch for one wallet version.
+- **The pin is a wallet release:** `goosecoin/` stands at the commit of the tag `goosecoin-wallet-<version>`, and that release is
+  in goosecoin's signed release log and not withdrawn. Between releases `main` may stand at another commit of goosecoin's `main`;
+  it is never published like that. The release workflow checks all of it before it makes a draft release.
+- The host builds from that tag, never from a branch, and is not linked to this repository: a merge changes no page.
+- Give the page an origin of its own (its own host name). localStorage, and so the sealed key file, is shared by every page of
+  an origin: other pages on the same site could read the sealed file and try passwords offline.
+- The host must send the headers of `vercel.json`: a page cannot forbid framing itself (the page also refuses to run in a
+  frame).
+- Browsers may clear a site's storage (Safari after some weeks without a visit). The page asks to keep it, but the 24 words and
+  a key file copy are the way back: the screens already ask for both.
+- After publishing: the check above, from another computer.
+
+## Moving to another goosecoin
+
+```
+git -C goosecoin fetch --tags && git -C goosecoin checkout goosecoin-wallet-X && git add goosecoin && sh tests/run.sh
+```
+
+In a pull request of its own, with `RELEASE` back to 0 and `WAITING` empty.
+
 To test a build in a browser (never against goosecoin-main):
 
 ```
 T=$(( $(date +%s) - 3600 ))
 CID=$(goosenode --net goosecoin-main-rehearsal --genesis-time $T --data /tmp/n --chain-id)
-python3 web/build.py --net rehearsal --chain-id $CID --genesis-time $T --node http://127.0.0.1:18475 --out /tmp/w
+python3 build.py --net rehearsal --chain-id $CID --genesis-time $T --node http://127.0.0.1:18475 --out /tmp/w
 python3 -m http.server 18081 --bind 127.0.0.1 -d /tmp/w &
-node web/tests/browser.mjs http://127.0.0.1:18081/ http://127.0.0.1:18475 goosenode --net goosecoin-main-rehearsal \
+node tests/browser.mjs http://127.0.0.1:18081/ http://127.0.0.1:18475 goosenode --net goosecoin-main-rehearsal \
   --genesis-time $T --data /tmp/n --listen 127.0.0.1:18475 --public --alone --mine {MINE} --threads 3 \
   --pool-name 127.0.0.1 --pool-operator {MINE}
 ```
-
-## The key code
-
-- Keys: ML-DSA-44 from `xi = SHA3-256("goosecoin|mldsa44|" || secret)` (01 §4), addresses `goose1...` (bech32m of
-  `SHA3-256("goosecoin|addr|" || pk)`), signatures hedged as the desktop's.
-- Words: BIP-39 English, 24 words for the 32 bytes. With a passphrase the secret is
-  `SHA3-256("goosecoin|bip39-seed|" || BIP-39 seed)`, as on the desktop.
-- Key file: the desktop's format (`goosecoin-3 key`, Argon2id 64 MiB / 3 passes, XChaCha20-Poly1305, the network and
-  address bound to the seal). A file moves both ways: the web opens desktop files and the desktop opens web files.
-  The web always uses a password.
-- Sends: the bytes of 01 §7.1, signed over chain id || core with context `NET_ID/tx`; the id is `H(txid, core)`.
-
-## Outside code
-
-Only these, copied unchanged into `vendor/` by `tools/vendor.mjs` (only the files really imported):
-
-| Package | Version | For |
-|---|---|---|
-| @noble/post-quantum | 0.8.0 | ML-DSA-44 |
-| @noble/hashes | 2.5.0 | SHA3-256, Argon2id, PBKDF2 and SHA-512 for BIP-39 |
-| @noble/ciphers | 2.5.0 | XChaCha20-Poly1305 |
-| @scure/bip39 | 2.5.0 | the 24 words |
-
-All are MIT, plain JavaScript with no dependencies outside this list, and work in a browser and in Node. The page
-loads them from its own site (an import map), never from anywhere else. To update them:
-
-```
-mkdir /tmp/v && cd /tmp/v && npm i @noble/post-quantum@X @noble/hashes@X @noble/ciphers@X @scure/bip39@X
-node web/tools/vendor.mjs /tmp/v/node_modules && sh web/tests/run.sh
-```
-
-## Checks
-
-```
-sh web/tests/run.sh
-```
-
-It checks the vendored files against `VENDOR.json` (and that nothing else is in `vendor/`), then (`test_core.mjs`): every key,
-ML-DSA, address and hash vector in `spec/vectors/prim`; and against the Rust wallet's output: the words, passphrase
-secrets, addresses, send bytes and ids on goosecoin-main and its rehearsal network (each side's signature must
-verify, since signatures are hedged), and desktop key files opening (wrong passwords and changed files refused).
-Amounts, fees and nonces outside 0 to 2^64-1 are refused, never wrapped. Then (`test_reads.mjs`): every block vector of
-`spec/vectors/cases` (the ids; the blocks the rules accept read whole and match their body root; changed or cut
-blocks are refused), the desktop's fixed signed message (`goose-wallet/tests/vectors/signed-message-1.txt`) made
-again byte for byte, and the pool cases of `backend.rs`'s own tests. Then (`test_sends.mjs`): the page's own sends against
-a made-up node: a refused send made again keeps one line, and a new send behind a node
-that fell back takes the next number (after sends this version wrote, less than 2,880 blocks down).
-It also checks that the quote and "You can spend" count the sends on their way. Last (`test_safer_sends.mjs`): the rules
-above against a node that is wrong, behind or silent, two tabs, the locks, the key file's memory, Activity (what
-arrived, a list that comes late, a block that does not check, a node without the list), and the screens' own part (an
-amount typed with a comma, the 24 words at the idle lock, no toast for an old payment).
-
-The other way round, `cargo test -p goose-wallet --test web_keyfile --test web_message` (in `node/`, so CI runs it)
-opens key files the web wallet wrote (`tests/vectors/web-keyfiles.json`) and checks messages it signed
-(`tests/vectors/web-messages.json`, with the web's verdict on 34 tricky texts, which the desktop must share) in the
-desktop wallet's code. `GOOSE_WRITE_VECTORS=1 node web/tests/test_reads.mjs` writes that file again.
-
-CI runs all of it in its "Web wallet" job, which also builds the page twice and compares, and runs
-`python3 web/tests/test_check_live.py`.
-
-The page opens key files off its main thread, and only those that ask for 64 MiB at most, which is what both wallets
-write (the desktop also opens files of up to 256 MiB). Making a wallet runs Argon2 once.

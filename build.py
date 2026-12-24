@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Builds the web wallet into one folder of static files (web/dist by default), ready to put on a web host.
+"""Builds the web wallet into one folder of static files (dist by default), ready to put on a web host.
 
-    python3 web/build.py                      goosecoin-main, through the goose pool's node
-    python3 web/build.py --net rehearsal --chain-id HEX --genesis-time T --node http://127.0.0.1:18475 --out /tmp/w   a test build
+    python3 build.py                      goosecoin-main, through the goose pool's node
+    python3 build.py --net rehearsal --chain-id HEX --genesis-time T --node http://127.0.0.1:18475 --out /tmp/w   a test build
 
 A rehearsal started with its own first block time T has its own CHAIN_ID: `goosenode --net goosecoin-main-rehearsal
 --genesis-time T --chain-id` prints it.
 
-It copies the desktop wallet's screens (node/crates/goose-wallet-app/ui, without dev/), adds the browser window.goose
-(web/src), the vendored JavaScript (checked against web/vendor/VENDOR.json first) and an index.html with the strict
-Content-Security-Policy of web/vercel.json: scripts only from the page's own site (plus the hash of its import map),
+goosecoin/ is the coin's own repository at one fixed commit (a git submodule: git submodule update --init goosecoin). From
+there come the desktop wallet's screens (node/crates/goose-wallet-app/ui, without dev/), the shared browser code (web/src)
+and the vendored JavaScript (checked against its VENDOR.json first). This adds the browser window.goose (src/) and an
+index.html with the strict Content-Security-Policy of vercel.json: scripts only from the page's own site (plus the hash of its import map),
 connections only to the one node. Python 3 only; no npm, no network.
 """
 import argparse
@@ -22,11 +23,12 @@ import sys
 from pathlib import Path
 
 WEB = Path(__file__).resolve().parent
-ROOT = WEB.parent
+ROOT = WEB / "goosecoin"
+SHARED = ROOT / "web"
 UI = ROOT / "node" / "crates" / "goose-wallet-app" / "ui"
 CARGO = ROOT / "node" / "crates" / "goose-wallet-app" / "Cargo.toml"
 
-# The networks a web wallet can be built for: name, CHAIN_ID (the same pins as web/tests/vectors/wallet.jsonl), the
+# The networks a web wallet can be built for: name, CHAIN_ID (the same pins as goosecoin/web/tests/vectors/wallet.jsonl), the
 # default node and GENESIS_TIME (goose-rules pinned.rs and params.rs; the Explorer shows it as the first block's time).
 # MIN_FEE is the same on both (goose-rules); the page uses it, never a node's word, for the fee.
 NETS = {
@@ -49,13 +51,25 @@ def node_origin(url):
 
 
 def check_vendor():
-    v = json.loads((WEB / "vendor" / "VENDOR.json").read_text())
+    v = json.loads((SHARED / "vendor" / "VENDOR.json").read_text())
     for pkg, info in v["packages"].items():
         for name, want in info["files"].items():
-            got = hashlib.sha256((WEB / "vendor" / pkg / name).read_bytes()).hexdigest()
+            got = hashlib.sha256((SHARED / "vendor" / pkg / name).read_bytes()).hexdigest()
             if got != want:
                 die(f"vendor/{pkg}/{name} does not match VENDOR.json")
     return v["packages"]
+
+
+def check_imports(out):
+    """Every file a script of the page imports is in the page: a pin with other shared files fails here, not in a browser."""
+    names = json.loads((SHARED / "vendor" / "importmap.json").read_text())["imports"]
+    for f in out.rglob("*.js"):
+        for spec in re.findall(r"""^\s*(?:import|export)\b[^;'"]*?\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]|^\s*import\s*['"]([^'"]+)['"]""", f.read_text("utf-8"), re.M):
+            spec = next(s for s in spec if s)
+            base = next((k for k in names if spec.startswith(k)), None)
+            to = out / names[base] / spec[len(base):] if base else f.parent / spec
+            if (spec[0] != "." and not base) or not to.is_file():
+                die(f"{f.relative_to(out).as_posix()} imports {spec}, which is not in the page")
 
 
 def main():
@@ -66,6 +80,8 @@ def main():
     ap.add_argument("--genesis-time", type=int, help="that first block time (with --chain-id)")
     ap.add_argument("--out", default=str(WEB / "dist"))
     a = ap.parse_args()
+    if not CARGO.is_file():
+        die("goosecoin/ is empty: git submodule update --init goosecoin")
     net, chain_id, default_node, genesis_time = NETS[a.net]
     if a.chain_id or a.genesis_time is not None:
         if a.net != "rehearsal" or not re.fullmatch(r"[0-9a-f]{64}", a.chain_id or "") or a.genesis_time is None:
@@ -75,16 +91,20 @@ def main():
         chain_id, genesis_time = a.chain_id, a.genesis_time
     node = node_origin(a.node or default_node or die(f"--node is needed for {a.net}"))
     version = re.search(r'^version\s*=\s*"([^"]+)"', CARGO.read_text(), re.M).group(1)
+    count = (WEB / "RELEASE").read_text().strip()   # this page's own releases on that wallet version: 1.0.6, then 1.0.6-1, 1.0.6-2
+    if not re.fullmatch(r"0|[1-9]\d{0,3}", count):
+        die("RELEASE holds one whole number")
+    version += "" if count == "0" else f"-{count}"
     packages = check_vendor()
-    importmap = json.dumps(json.loads((WEB / "vendor" / "importmap.json").read_text()), separators=(",", ":"))
+    importmap = json.dumps(json.loads((SHARED / "vendor" / "importmap.json").read_text()), separators=(",", ":"))
     digest = base64.b64encode(hashlib.sha256(importmap.encode()).digest()).decode()
-    # The policy is written once, in web/vercel.json, as the host sends it. The page's own tag is the same policy for
+    # The policy is written once, in vercel.json, as the host sends it. The page's own tag is the same policy for
     # this build's node, without frame-ancestors (only a header can set that).
     main_node = NETS["main"][2]
     header = next(h["value"] for h in json.loads((WEB / "vercel.json").read_text())["headers"][0]["headers"] if h["key"] == "Content-Security-Policy")
     rules = {d.split()[0]: d.split()[1:] for d in header.split("; ")}
     if f"'sha256-{digest}'" not in rules.get("script-src", ()) or main_node not in rules.get("connect-src", ()):
-        die(f"web/vercel.json's Content-Security-Policy needs script-src 'self' 'sha256-{digest}' and connect-src {main_node}")
+        die(f"vercel.json's Content-Security-Policy needs script-src 'self' 'sha256-{digest}' and connect-src {main_node}")
     csp = "; ".join(d for d in header.replace(main_node, node).split("; ") if not d.startswith("frame-ancestors"))
 
     final = Path(a.out).resolve()
@@ -105,8 +125,10 @@ def main():
         for name in info["files"]:
             dst = out / "vendor" / pkg / name
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(WEB / "vendor" / pkg / name, dst)
-    for name in ("wallet-core.js", "reads.js", "goose-web.js", "kdf-worker.js", "web.css"):
+            shutil.copyfile(SHARED / "vendor" / pkg / name, dst)
+    for name in ("wallet-core.js", "reads.js"):
+        shutil.copyfile(SHARED / "src" / name, out / name)
+    for name in ("goose-web.js", "kdf-worker.js", "web.css"):
         shutil.copyfile(WEB / "src" / name, out / name)
     (out / "net.js").write_bytes((
         "// Written by web/build.py: the one network and node this page is for.\n"
@@ -132,6 +154,7 @@ def main():
     if "web.css" not in page or "Content-Security-Policy" not in page:
         die("ui/index.html is not in the shape this script knows")
     (out / "index.html").write_bytes(page.encode())
+    check_imports(out)
     # every file of the page and its SHA-256, as sha256sum writes them: `sha256sum -c SHA256SUMS` in the folder checks a copy
     names = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file() and p.name != MARK)
     (out / "SHA256SUMS").write_bytes("".join(f"{hashlib.sha256((out / n).read_bytes()).hexdigest()}  {n}\n" for n in names).encode())

@@ -2,7 +2,7 @@
 // waiting list that judges a send as a node does, and blocks (real bytes, no proof of work) that take what waits. A test
 // makes it wrong on purpose through its fields (`ready`, `blind`, `history`, `waiting`, `mined`, an account's numbers);
 // two of them are two nodes.
-import * as W from '../src/wallet-core.js';
+import * as W from './.page/wallet-core.js';
 
 const le = (n, size) => { const b = new Uint8Array(size); for (let i = 0, v = BigInt(n); i < size; i++, v >>= 8n) b[i] = Number(v & 255n); return b; };
 const u64 = (raw, at) => BigInt('0x' + W.hex(raw.slice(at, at + 8).reverse()));

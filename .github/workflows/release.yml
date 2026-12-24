@@ -1,0 +1,122 @@
+name: web wallet release
+
+# A tag "web-wallet-<wallet version>-<count>" (the maintainer makes it): checks that the page may be published from it
+# (README, "Publishing"), builds it twice, and makes a DRAFT release with the page, its list of files and GitHub's build
+# record. It publishes nothing and changes no host.
+on:
+  push:
+    tags: ["web-wallet-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: The tag, the pin and the wallet release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
+      # the tools that judge the pin come from goosecoin's main, never from the pinned copy
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: plzgib/goosecoin
+          ref: main
+          path: judge
+          persist-credentials: false
+      - name: The tag says what this page is, on main or on a fix/ branch
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python3 build.py --out "$RUNNER_TEMP/page"
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' goosecoin/node/crates/goose-wallet-app/Cargo.toml | head -1)
+          count=$(cat RELEASE)
+          [ "$count" != 0 ] && [ "$TAG" = "web-wallet-$version-$count" ] || { echo "::error::$TAG is not web-wallet-$version-$count"; exit 1; }
+          git for-each-ref --contains "$GITHUB_SHA" --format='%(refname:lstrip=3)' refs/remotes/origin | grep -E '^(main|fix/.+)$' \
+            || { echo "::error::$TAG is not on main or a fix/ branch"; exit 1; }
+          echo "WALLET=goosecoin-wallet-$version" >> "$GITHUB_ENV"
+          echo "PIN=$(git rev-parse HEAD:goosecoin)" >> "$GITHUB_ENV"
+      - name: The pin is that wallet release, in the signed log and not withdrawn
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          url=https://github.com/plzgib/goosecoin
+          at=$(git ls-remote "$url" "refs/tags/$WALLET" "refs/tags/$WALLET^{}" | tail -1 | cut -f1)
+          [ "$at" = "$PIN" ] || { echo "::error::goosecoin is pinned at $PIN, $WALLET is $at"; exit 1; }
+          git -C judge submodule update --quiet --init --depth 1 node/vendor/mldsa-native
+          judge/chain3/native/build.sh
+          git -C judge fetch --quiet --depth 1 origin release-log
+          git -C judge show FETCH_HEAD:goosecoin-wallet.log > "$RUNNER_TEMP/goosecoin-wallet.log"
+          gh release download "$WALLET" -R plzgib/goosecoin -D "$RUNNER_TEMP/wallet"
+          python3 -I judge/node/tools/release_log.py check --dist "$RUNNER_TEMP/wallet" --tag "$WALLET" --log "$RUNNER_TEMP/goosecoin-wallet.log"
+          for f in $(cut -c67- "$RUNNER_TEMP/wallet/SHA256SUMS.txt"); do
+            gh attestation verify "$RUNNER_TEMP/wallet/$f" -R plzgib/goosecoin --deny-self-hosted-runners \
+              --signer-workflow plzgib/goosecoin/.github/workflows/goosecoin-wallet-release.yml \
+              --source-ref "refs/tags/$WALLET" --source-digest "$PIN"
+          done
+
+  build:
+    name: Build (${{ matrix.copy }})
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        copy: [first, second]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          submodules: true
+          persist-credentials: false
+      - run: sh tests/run.sh
+      - run: python3 build.py --out dist && rm dist/.goose-web-build
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: page-${{ matrix.copy }}
+          path: dist
+          if-no-files-found: error
+
+  draft:
+    name: Draft release (the maintainer publishes it)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write       # GitHub signs "this run built these exact files"
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: built
+      - name: Same bytes both times, in one file
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          diff -r built/page-first built/page-second
+          (cd built/page-first && sha256sum -c --quiet SHA256SUMS)
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -czf "$TAG.tar.gz" -C built/page-first .
+          cp built/page-first/SHA256SUMS "$TAG-SHA256SUMS.txt"
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: web-wallet-*
+      - name: Make the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          {
+            echo "The web wallet page, built twice from \`$TAG\`; both builds are byte for byte the same."
+            echo
+            echo "Check a page on the internet: README, \"The page\". Check the file: \`gh attestation verify $TAG.tar.gz -R $GITHUB_REPOSITORY\`."
+          } > notes.md
+          gh release create "$TAG" --draft --verify-tag --title "Web wallet ${TAG#web-wallet-}" --notes-file notes.md "$TAG.tar.gz" "$TAG-SHA256SUMS.txt"
