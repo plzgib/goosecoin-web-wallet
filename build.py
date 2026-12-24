@@ -64,7 +64,7 @@ def check_imports(out):
     """Every file a script of the page imports is in the page: a pin with other shared files fails here, not in a browser."""
     names = json.loads((SHARED / "vendor" / "importmap.json").read_text())["imports"]
     for f in out.rglob("*.js"):
-        for spec in re.findall(r"""^\s*(?:import|export)\b[^;'"]*?\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]|^\s*import\s*['"]([^'"]+)['"]""", f.read_text("utf-8"), re.M):
+        for spec in re.findall(r"""(?:^|;)\s*(?:import|export)\b[^;'"]*?\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]|(?:^|;)\s*import\s*['"]([^'"]+)['"]""", f.read_text("utf-8"), re.M):
             spec = next(s for s in spec if s)
             base = next((k for k in names if spec.startswith(k)), None)
             to = out / names[base] / spec[len(base):] if base else f.parent / spec
@@ -86,7 +86,7 @@ def check_imports(out):
                 die(f"the worker {name} needs {f.name}, which is not in the page")
             if re.search(r"\bimport(?:Scripts)?\s*\(", f.read_text("utf-8")):
                 die(f"the worker {name} loads something while it runs, in {f.name}, which this check cannot read")
-            for spec in re.findall(r"""^\s*(?:import|export)\b[^;'"]*?\bfrom\s*['"]([^'"]+)['"]|^\s*import\s*['"]([^'"]+)['"]""", f.read_text("utf-8"), re.M):
+            for spec in re.findall(r"""(?:^|;)\s*(?:import|export)\b[^;'"]*?\bfrom\s*['"]([^'"]+)['"]|(?:^|;)\s*import\s*['"]([^'"]+)['"]""", f.read_text("utf-8"), re.M):
                 spec = spec[0] or spec[1]
                 if spec[0] != ".":
                     die(f"the worker {name} loads {spec} by a name, which a worker cannot find")
@@ -147,10 +147,18 @@ def main():
             dst = out / "vendor" / pkg / name
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(SHARED / "vendor" / pkg / name, dst)
-    for name in ("wallet-core.js", "reads.js"):
-        shutil.copyfile(SHARED / "src" / name, out / name)
     for name in ("goose-web.js", "kdf-worker.js", "web.css"):
         shutil.copyfile(WEB / "src" / name, out / name)
+    todo = ["goose-web.js"]   # and the shared files it imports, with the ones they import (net.js is written below)
+    while todo:
+        for name in re.findall(r"(?:^|;)\s*(?:import|export)\b[^;'\"]*\bfrom '\./([\w-]+\.js)'", (out / todo.pop()).read_text("utf-8"), re.M):
+            if not (SHARED / "src" / name).is_file():
+                continue
+            if (UI / name).exists():
+                die(f"{name} is both a screen's file and a shared one")
+            if not (out / name).exists():
+                shutil.copyfile(SHARED / "src" / name, out / name)
+                todo.append(name)
     (out / "net.js").write_bytes((
         "// Written by web/build.py: the one network and node this page is for.\n"
         f"export default {json.dumps({'net': net, 'chainId': chain_id, 'node': node, 'minFee': str(MIN_FEE), 'genesisTime': genesis_time, 'version': version})};\n"
