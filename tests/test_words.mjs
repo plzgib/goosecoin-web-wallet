@@ -1,4 +1,5 @@
-// Every whole sentence with which the page refuses something has words in every language pack of the pinned goosecoin. A
+// Every whole sentence with which the page refuses something (written in fail('...') or in one of the constants below, not
+// put together from parts) has words in every language pack of the pinned goosecoin. A
 // sentence still waiting for its words stands in WAITING and shows in English; the list is empty again before the pin moves
 // to a new wallet version (goosecoin's own test holds the screens and the wallet program to the same rule).
 import { readFileSync } from 'node:fs';
@@ -6,11 +7,19 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
-const WAITING = [];
+const WAITING = [
+  'this device did not give the browser the 64 MiB of memory the key file needs: close other tabs and apps, then try again',
+];
 const HERE = dirname(fileURLToPath(import.meta.url)), LANG = join(HERE, '..', 'goosecoin', 'node', 'crates', 'goose-wallet-app', 'ui', 'lang');
 let ok = 0, bad = 0;
 const check = (cond, what) => { if (cond) ok++; else { bad++; console.error('FAIL', what); } };
-const REFUSALS = [...readFileSync(join(HERE, '..', 'src', 'goose-web.js'), 'utf8').matchAll(/fail\((['"])((?:(?!\1)[^`$\\])+)\1[,)]/g)].map((m) => m[2]);
+const page = readFileSync(join(HERE, '..', 'src', 'goose-web.js'), 'utf8');
+const REFUSALS = [...page.matchAll(/fail\((['"])((?:(?!\1)[^`$\\])+)\1[,)]/g)].map((m) => m[2]);
+for (const name of ['OWN_ADDRESS', 'WHY', 'NO_MEMORY']) {
+  const said = [...(page.match(new RegExp(`^const ${name} = [^;]+;`, 'm')) || [''])[0].matchAll(/(['"])((?:(?!\1).)+)\1/g)].map((m) => m[2]);
+  check(said.length > 0, `the sentences in ${name}`);
+  REFUSALS.push(...said);
+}
 const packs = readFileSync(join(LANG, 'index.js'), 'utf8').match(/(?<=GOOSE_I18N\.have\(')[^']+/g);
 check(REFUSALS.length > 30, 'the sentences of the page');
 check(packs.length >= 10, 'the list of packs');

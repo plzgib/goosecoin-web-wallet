@@ -54,8 +54,15 @@ version the page shows (Settings; `1.0.6-1` is the tag `web-wallet-1.0.6-1`), th
 git submodule update --init goosecoin && python3 build.py && python3 check_live.py https://the.page.example/
 ```
 
-A page that shows a version without a count, like `1.0.6`, was built before this repository had releases: at the tag
-`goosecoin-wallet-1.0.6` of goosecoin, `web/build.py` and `web/check_live.py` do the same.
+A page that shows a version without a count, like `1.0.6`, was built in goosecoin, before this repository had releases. Compare
+it there:
+
+```
+git clone --branch goosecoin-wallet-1.0.6 https://github.com/plzgib/goosecoin && cd goosecoin
+python3 web/build.py && python3 web/check_live.py https://the.page.example/
+```
+
+(This repository asks the host for one header more, `Cross-Origin-Opener-Policy`, so its own check would miss that one there.)
 
 The check fetches every file in `dist/SHA256SUMS` and fails if one is not the built file, is sent on from another address, has
 the wrong content type, or does not come with each header of `vercel.json`, once. That shows what the host sent to this computer
@@ -154,7 +161,8 @@ git -C goosecoin fetch --tags && git -C goosecoin checkout goosecoin-wallet-X &&
 
 In a pull request of its own, with `RELEASE` back to 0 and `WAITING` empty.
 
-To test a build in a browser (never against goosecoin-main):
+To test a build in a browser (never against goosecoin-main), after `sh tests/run.sh`, with Playwright's Chromium and a
+`goosenode` built from goosecoin:
 
 ```
 T=$(( $(date +%s) - 3600 ))

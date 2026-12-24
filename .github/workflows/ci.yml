@@ -31,6 +31,7 @@ jobs:
       - name: The pin is a commit of goosecoin's main, or of a wallet release
         working-directory: goosecoin
         run: |
+          [ "$(git remote get-url origin)" = https://github.com/plzgib/goosecoin ] || { echo "::error::goosecoin/ is another repository"; exit 1; }
           pin=$(git rev-parse HEAD)
           git fetch --quiet --filter=blob:none --unshallow origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/goosecoin-wallet-*:refs/tags/goosecoin-wallet-*' \
             || git fetch --quiet --filter=blob:none origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/goosecoin-wallet-*:refs/tags/goosecoin-wallet-*'
