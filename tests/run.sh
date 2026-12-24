@@ -10,5 +10,7 @@ node goosecoin/web/tools/vendor.mjs --check
 python3 build.py --out tests/.page
 node tests/test_sends.mjs
 node tests/test_safer_sends.mjs
+node tests/test_faucet.mjs
 node tests/test_words.mjs
+python3 tests/test_build.py
 python3 tests/test_check_live.py

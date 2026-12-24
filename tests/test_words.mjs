@@ -1,5 +1,5 @@
 // Every whole sentence with which the page refuses something (written in fail('...') or in one of the constants below, not
-// put together from parts or chosen between two) has words in every language pack of the pinned goosecoin. A
+// put together from parts or chosen between two), and the words of the faucet link, has words in every language pack of the pinned goosecoin. A
 // sentence still waiting for its words stands in WAITING and shows in English; the list is empty again before the pin moves
 // to a new wallet version (goosecoin's own test holds the screens and the wallet program to the same rule).
 import { readFileSync } from 'node:fs';
@@ -9,6 +9,8 @@ import vm from 'node:vm';
 
 const WAITING = [
   'this device did not give the browser the 64 MiB of memory the key file needs: close other tabs and apps, then try again',
+  'Faucet',
+  'Opens another site that is not part of this wallet.',
 ];
 const HERE = dirname(fileURLToPath(import.meta.url)), LANG = join(HERE, '..', 'goosecoin', 'node', 'crates', 'goose-wallet-app', 'ui', 'lang');
 let ok = 0, bad = 0;
@@ -20,6 +22,9 @@ for (const name of ['OWN_ADDRESS', 'WHY', 'DESKTOP', 'NO_MEMORY']) {
   check(said.length > 0, `the sentences in ${name}`);
   REFUSALS.push(...said);
 }
+const link = [...readFileSync(join(HERE, '..', 'src', 'faucet-link.js'), 'utf8').matchAll(/^const (?:LABEL|NOTE) = '([^']+)';$/gm)].map((m) => m[1]);
+check(link.length === 2, 'the words of the faucet link');
+REFUSALS.push(...link);
 const packs = readFileSync(join(LANG, 'index.js'), 'utf8').match(/(?<=GOOSE_I18N\.have\(')[^']+/g);
 check(REFUSALS.length > 30, 'the sentences of the page');
 check(packs.length >= 10, 'the list of packs');
