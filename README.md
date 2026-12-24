@@ -160,7 +160,7 @@ not this computer.
 git -C goosecoin fetch --tags && git -C goosecoin checkout goosecoin-wallet-X && git add goosecoin && sh tests/run.sh
 ```
 
-In a pull request of its own, with `RELEASE` back to 0 and `WAITING` empty.
+In a pull request of its own, with `RELEASE` back to 0 and, when the pin is a new wallet version, `WAITING` empty.
 
 To test a build in a browser (never against goosecoin-main), after `sh tests/run.sh`, with Playwright's Chromium and a
 `goosenode` built from goosecoin:
