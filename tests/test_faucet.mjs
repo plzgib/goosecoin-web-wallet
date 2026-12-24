@@ -13,7 +13,7 @@ const check = (cond, what) => { if (cond) ok++; else { bad++; console.error('FAI
 const module = (code) => 'data:text/javascript,' + encodeURIComponent(code);
 register(module(`export const resolve = (s, c, next) => (s === './net.js' && c.parentURL.includes('faucet-link.js?')
   ? { url: 'data:text/javascript,' + encodeURIComponent('export default ' + JSON.stringify({ net: 'goosecoin-main', chainId: 'ab', node: 'https://node.example',
-    faucet: decodeURIComponent(c.parentURL.split(/[?#]/)[1]) || null })), shortCircuit: true } : next(s, c));`));
+    faucet: JSON.parse(decodeURIComponent(c.parentURL.split(/[?#]/)[1])) })), shortCircuit: true } : next(s, c));`));
 
 const index = readFileSync(new URL('./.page/index.html', import.meta.url), 'utf8');
 const SCRIPTS = [...index.matchAll(/<script defer src="([^"]+)"/g)].map((m) => m[1]);
@@ -27,7 +27,7 @@ async function screens(faucet, wallet) {
   const goose = { on() {}, call: async (name) => { const v = name === 'app.info' ? info : ANSWERS[name]; if (v) return v; throw Object.assign(new Error('not here'), { code: 'web' }); } };
   const p = page('', { goose, MutationObserver });
   Object.assign(globalThis, { document: p.document, MutationObserver });
-  await import(`./.page/faucet-link.js?${encodeURIComponent(faucet ?? '')}#${wallet}`);
+  await import(`./.page/faucet-link.js?${encodeURIComponent(JSON.stringify(faucet ?? null))}#${wallet}`);
   for (const f of SCRIPTS) p.run(f);
   const drawn = async () => { await p.settle(); watchers.forEach((fn) => fn([])); };
   await drawn();

@@ -37,7 +37,7 @@ NETS = {
 }
 MIN_FEE = 1_000_000
 # The faucet's own page, on another site, which goosecoin-main's Wallet tab links to. None: no address yet, and no link shows.
-FAUCET = None
+FAUCET = "https://goosefaucet.specminer.com/"
 # The screens' files that only the desktop wallet runs. app.js goes without them, and a pin that does not have them yet is fine.
 DESKTOP_ONLY = ("faucet.js", "faucet-scene.js")
 MARK = ".goose-web-build"   # in every folder this script builds: only such a folder (or an empty one) is replaced
