@@ -147,10 +147,14 @@ def main():
             dst = out / "vendor" / pkg / name
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(SHARED / "vendor" / pkg / name, dst)
-    for name in ("wallet-core.js", "reads.js"):
-        shutil.copyfile(SHARED / "src" / name, out / name)
     for name in ("goose-web.js", "kdf-worker.js", "web.css"):
         shutil.copyfile(WEB / "src" / name, out / name)
+    todo = ["goose-web.js"]   # and the shared files it imports, with the ones they import (net.js is written below)
+    while todo:
+        for name in re.findall(r"^(?:import|export)\b[^;'\"]*\bfrom '\./([\w-]+\.js)'", (out / todo.pop()).read_text("utf-8"), re.M):
+            if not (out / name).exists() and (SHARED / "src" / name).is_file():
+                shutil.copyfile(SHARED / "src" / name, out / name)
+                todo.append(name)
     (out / "net.js").write_bytes((
         "// Written by web/build.py: the one network and node this page is for.\n"
         f"export default {json.dumps({'net': net, 'chainId': chain_id, 'node': node, 'minFee': str(MIN_FEE), 'genesisTime': genesis_time, 'version': version})};\n"

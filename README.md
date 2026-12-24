@@ -20,7 +20,7 @@ used as it is and never copied. Its own submodules are not needed here.
 |---|---|
 | `node/crates/goose-wallet-app/ui` | the desktop wallet's screens and the ten languages |
 | `node/crates/goose-wallet-app/UI-CONTRACT.md` | the commands the screens ask for |
-| `web/src` | the key code and the block reader, tested there against the desktop wallet and the chain's vectors |
+| `web/src` | the key code, the block reader and the node's reader, tested there against the desktop wallet and the chain's vectors (the build takes the files that `src/goose-web.js` needs) |
 | `web/vendor` | the outside JavaScript, unchanged, with the SHA-256 of every file |
 
 | Here | What |
@@ -77,7 +77,7 @@ closes, and when another tab changes the key file. A password of at least 10 cha
 without one on the web.
 
 It talks to one node (the goose pool's, as the desktop's light mode does) and checks its CHAIN_ID before trusting an
-answer: `/api/status`, `/api/account`, `/api/tx`, `/api/block`, `/api/history`, and the goose pool's own read-only
+answer: `/api/status`, `/api/account`, `/api/tx`, `/api/block`, `/api/history`, `/api/stats`, and the goose pool's own read-only
 pages `/pool/stats`, `/pool/team` and `/pool/science`. The fee is the rules' MIN_FEE, pinned by the build, never a
 node's word, and whether the balance the node reports is enough for a send is worked out in the page. A send is
 written down before it goes out and is offered again every minute until the node shows it. The page does not read the
@@ -119,7 +119,8 @@ short cleaned team and worker names reach the screens, cut down as the desktop w
 
 A public node from 1.0.6 on sends CORS headers on all its answers under `/api/` and `/pool/`, its refusals too. With an
 older node the browser hides a refusal (too busy, or a node with no pool pages), and the web wallet says "did not
-answer" where the desktop names it.
+answer" where the desktop names it. One is told apart: a node that answers for its status, but twice hides its answer for an
+address's `/api/history` in the Explorer, is one from before 1.0.6, and the page says so.
 
 Signed messages (Settings) are made and checked in the page, in the desktop's format (`goosecoin/node/docs/SIGNED-MESSAGES.md`):
 the same proof, byte for byte, from the same key and random bytes. Nothing is sent anywhere.
