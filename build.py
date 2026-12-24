@@ -71,7 +71,11 @@ def check_imports(out):
             if (spec[0] != "." and not base) or not to.is_file():
                 die(f"{f.relative_to(out).as_posix()} imports {spec}, which is not in the page")
     # a worker is a file of the page too, and an import map does not reach into it: all it loads is named by its place
-    for name in re.findall(r"new Worker\(\s*new URL\(\s*['\"]\./([^'\"]+)", (out / "goose-web.js").read_text("utf-8")):
+    page = (out / "goose-web.js").read_text("utf-8")
+    workers = re.findall(r"new Worker\(\s*new URL\(\s*['\"]\./([^'\"]+)", page)
+    if len(workers) != page.count("new Worker("):
+        die("goose-web.js starts a worker in a way this check cannot read")
+    for name in workers:
         todo, seen = [out / name], set()
         while todo:
             f = todo.pop().resolve()
@@ -80,6 +84,8 @@ def check_imports(out):
             seen.add(f)
             if not f.is_file():
                 die(f"the worker {name} needs {f.name}, which is not in the page")
+            if re.search(r"\bimport(?:Scripts)?\s*\(", f.read_text("utf-8")):
+                die(f"the worker {name} loads something while it runs, in {f.name}, which this check cannot read")
             for spec in re.findall(r"""^\s*(?:import|export)\b[^;'"]*?\bfrom\s*['"]([^'"]+)['"]|^\s*import\s*['"]([^'"]+)['"]""", f.read_text("utf-8"), re.M):
                 spec = spec[0] or spec[1]
                 if spec[0] != ".":
