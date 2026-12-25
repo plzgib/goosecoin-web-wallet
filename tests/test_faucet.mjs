@@ -3,7 +3,7 @@
 // it, and nothing at all while the build has no address. Nothing leaves this process.
 import { readFileSync } from 'node:fs';
 import { register } from 'node:module';
-import { page } from '../goosecoin/web/tests/dom.mjs';
+import { page } from './dom.mjs';
 
 const SITE = 'https://faucet.example/goose', ADDRESS = 'goose1' + 'q'.repeat(58);
 let ok = 0, bad = 0;
