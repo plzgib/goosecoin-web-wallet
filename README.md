@@ -27,19 +27,20 @@ used as it is and never copied. Its own submodules are not needed here.
 |---|---|
 | `src/goose-web.js` | the browser `window.goose`: the wallet commands of UI-CONTRACT.md |
 | `src/kdf-worker.js` | Argon2id for the key file, off the page's thread |
+| `src/faucet-link.js` | the Wallet tab's link to the faucet's own site (`FAUCET` in `build.py`; none while that is `None`) |
 | `src/web.css` | hides what only the desktop does (mining, science, its own node, updates, reports, quit) |
 | `build.py` | builds the page |
 | `vercel.json` | the headers the host sends with every file |
 | `check_live.py` | checks what a page's host sends this computer against a build |
 | `RELEASE` | this page's own release count on the pinned wallet version (0: none yet) |
-| `tests/` | sends, locks, tabs and Activity against a made-up node; the words; the check of a live page; the page in Chromium |
+| `tests/` | sends, locks, tabs and Activity against a made-up node; the faucet link; the words; the build; the check of a live page; the page in Chromium |
 
-A change to the screens, a language or the key code is made in goosecoin. A new sentence in `src/goose-web.js` needs its words
+A change to the screens, a language or the key code is made in goosecoin. A new sentence in `src/goose-web.js` or `src/faucet-link.js` needs its words
 in goosecoin's language packs: until they are there it stands in `WAITING` in `tests/test_words.mjs` and shows in English.
 
 ## The page
 
-`dist/` is the desktop's `ui/` (without `dev/`) plus the shared browser code, this repository's `src/`, `net.js` (the network,
+`dist/` is the desktop's `ui/` (without `dev/` and the desktop's faucet game) plus the shared browser code, this repository's `src/`, `net.js` (the network,
 its CHAIN_ID and the node, written by the build) and an `index.html` with a Content-Security-Policy: scripts and workers only
 from the page's own site (and the hash of its import map), connections only to the one node, no frames, forms or base changes.
 The policy is written once, in `vercel.json`, for the host to send as a header; the build puts the same policy in the page (for
@@ -134,6 +135,10 @@ does. What was in the chain already when the wallet first read that list is mark
 announce it as new, however late it is read. Sends of another wallet that used this browser before are not shown.
 Payouts of the goose pool and the science vault are part of a block, not sends: the balance counts them, and Activity
 has no line for them.
+
+The faucet is another site, not run by the page: with an address in `FAUCET`, the Wallet tab has a plain link to it under Send
+and Receive that opens in a new tab. The address is the same for everyone (https, no query), and neither it nor the referrer
+says anything of the wallet; the page itself never connects to it.
 
 Not on the web yet: mining, science, updates and bug reports stay in the desktop wallet; the Pool tab shows the pool,
 not this computer.

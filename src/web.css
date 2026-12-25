@@ -29,3 +29,6 @@
 
 @media (min-width: 761px) { .web .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; } }
 .web .card.st-tiles { grid-template-columns: minmax(0, 1fr) !important; }
+
+/* the Wallet tab: the link to the faucet's own site, and the line beside it (faucet-link.js) */
+.web .w-faucet { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0; font-size: 13px; color: var(--mute); }

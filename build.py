@@ -36,6 +36,10 @@ NETS = {
     "rehearsal": ("goosecoin-main-rehearsal", "ffa5e089fd9ed2f3818943fc48015f22c2d789f9b7c879b13584417104e3dc2e", None, 1800000000),
 }
 MIN_FEE = 1_000_000
+# The faucet's own page, on another site, which goosecoin-main's Wallet tab links to. None: no address yet, and no link shows.
+FAUCET = "https://goosefaucet.specminer.com/"
+# The screens' files that only the desktop wallet runs. app.js goes without them, and a pin that does not have them yet is fine.
+DESKTOP_ONLY = ("faucet.js", "faucet-scene.js")
 MARK = ".goose-web-build"   # in every folder this script builds: only such a folder (or an empty one) is replaced
 
 
@@ -47,6 +51,12 @@ def node_origin(url):
     m = re.fullmatch(r"(https://[a-z0-9.-]+(?::\d{1,5})?|http://(?:127\.0\.0\.1|localhost)(?::\d{1,5})?)", url)
     if not m:
         die(f"{url!r}: the node is https://host[:port] (or http:// on this computer, for tests), with no path")
+    return url
+
+
+def faucet_page(url):
+    if url is not None and not re.fullmatch(r"https://(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*(?:/[A-Za-z0-9._~/-]*)?", url):
+        die(f"FAUCET {url!r}: the faucet's page is https://host/path, with no port, query or fragment")
     return url
 
 
@@ -111,6 +121,7 @@ def main():
             die("--genesis-time is a UNIX time in seconds")
         chain_id, genesis_time = a.chain_id, a.genesis_time
     node = node_origin(a.node or default_node or die(f"--node is needed for {a.net}"))
+    faucet = faucet_page(FAUCET) if a.net == "main" else None   # test GOOSE has no faucet
     version = re.search(r'^version\s*=\s*"([^"]+)"', CARGO.read_text(), re.M).group(1)
     count = (WEB / "RELEASE").read_text().strip()   # this page's own releases on that wallet version: 1.0.6, then 1.0.6-1, 1.0.6-2
     if not re.fullmatch(r"0|[1-9]\d{0,3}", count):
@@ -139,7 +150,7 @@ def main():
         if not (out / MARK).is_file():
             die(f"{out} is in the way")
         shutil.rmtree(out)
-    shutil.copytree(UI, out, ignore=shutil.ignore_patterns("dev", "vercel.json"))
+    shutil.copytree(UI, out, ignore=shutil.ignore_patterns("dev", "vercel.json", *DESKTOP_ONLY))
     (out / MARK).write_bytes(b"built by web/build.py\n")   # bytes, here and below: the same files on Windows (no CRLF)
     for pkg, info in packages.items():
         (out / "vendor" / pkg).mkdir(parents=True, exist_ok=True)
@@ -147,7 +158,7 @@ def main():
             dst = out / "vendor" / pkg / name
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(SHARED / "vendor" / pkg / name, dst)
-    for name in ("goose-web.js", "kdf-worker.js", "web.css"):
+    for name in ("goose-web.js", "kdf-worker.js", "faucet-link.js", "web.css"):
         shutil.copyfile(WEB / "src" / name, out / name)
     todo = ["goose-web.js"]   # and the shared files it imports, with the ones they import (net.js is written below)
     while todo:
@@ -160,8 +171,8 @@ def main():
                 shutil.copyfile(SHARED / "src" / name, out / name)
                 todo.append(name)
     (out / "net.js").write_bytes((
-        "// Written by web/build.py: the one network and node this page is for.\n"
-        f"export default {json.dumps({'net': net, 'chainId': chain_id, 'node': node, 'minFee': str(MIN_FEE), 'genesisTime': genesis_time, 'version': version})};\n"
+        "// Written by web/build.py: the one network and node this page is for, and the faucet's page (null: none).\n"
+        f"export default {json.dumps({'net': net, 'chainId': chain_id, 'node': node, 'minFee': str(MIN_FEE), 'genesisTime': genesis_time, 'version': version, 'faucet': faucet})};\n"
     ).encode())
 
     page = (UI / "index.html").read_text("utf-8")
@@ -170,8 +181,8 @@ def main():
         die("ui/index.html has no app.js script")
     # the scripts run in order once the page is read: goose-web.js (a module) first, so window.goose is there for app.js
     body = "\n".join(
-        [f'<script type="importmap">{importmap}</script>', '<script type="module" src="goose-web.js"></script>']
-        + [f'<script defer src="{s}"></script>' for s in scripts]
+        [f'<script type="importmap">{importmap}</script>', '<script type="module" src="goose-web.js"></script>', '<script type="module" src="faucet-link.js"></script>']
+        + [f'<script defer src="{s}"></script>' for s in scripts if s not in DESKTOP_ONLY]
     )
     page = re.sub(r'(?:<script src="[^"]+"></script>\n?)+', body + "\n", page, count=1)
     head = (
