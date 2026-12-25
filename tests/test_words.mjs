@@ -9,8 +9,6 @@ import vm from 'node:vm';
 
 const WAITING = [
   'this device did not give the browser the 64 MiB of memory the key file needs: close other tabs and apps, then try again',
-  'Faucet',
-  'Opens another site that is not part of this wallet.',
 ];
 const HERE = dirname(fileURLToPath(import.meta.url)), LANG = join(HERE, '..', 'goosecoin', 'node', 'crates', 'goose-wallet-app', 'ui', 'lang');
 let ok = 0, bad = 0;
