@@ -9,6 +9,7 @@ import vm from 'node:vm';
 
 const WAITING = [
   'this device did not give the browser the 64 MiB of memory the key file needs: close other tabs and apps, then try again',
+  'an earlier send has not shown up at the pool in use yet: wait until it does, then send this one (this can take 10 minutes, or longer while a pool does not answer)',
 ];
 const HERE = dirname(fileURLToPath(import.meta.url)), LANG = join(HERE, '..', 'goosecoin', 'node', 'crates', 'goose-wallet-app', 'ui', 'lang');
 let ok = 0, bad = 0;
