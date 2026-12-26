@@ -586,6 +586,21 @@ function backup() {
 }
 
 const desktop = () => { throw fail(DESKTOP, 'web'); };
+const poolHealth = new WeakMap(), POOL_SILENCE_MS = 60000;
+
+async function checkPoolHealth(health) {
+  const misses = health.misses, at = health.failed;   // a miss is as old as the look that failed
+  health.failed = false;
+  health.checking = at;
+  const replies = await Promise.all([NET.node, NET.backup].filter(Boolean).map((pool) =>
+    ask('/api/status', 'the node', POOL_MAX, pool).catch(() => null)));
+  health.checking = false;
+  if (health.misses !== misses) return;   // a chain answer or a clock reset came in meanwhile
+  if (replies.some((r) => r && !r.cutOff && ![502, 503, 504].includes(r.status))) { health.misses = {}; return; }
+  const gap = at - misses.last;
+  health.misses = { first: gap >= 0 && gap <= POOL_SILENCE_MS ? misses.first : at, last: at };
+}
+
 const COMMANDS = {
   'app.info': () => {
     const h = head();
@@ -655,8 +670,20 @@ const COMMANDS = {
     if (!o) return { ready: false, missing: true };   // an older pool without the call
     return o.ready === true ? R.poolScience(o) : { ready: false };
   },
+  'pool.health': () => {
+    const health = poolHealth.get(keys);
+    if (!health) return { warning: null };
+    const { first, last } = health.misses, gap = Date.now() - last;
+    const seen = health.failed || health.checking || last;   // the latest failed look, also while its check runs; timers may be ms short
+    if (gap < 0) health.misses = {};
+    if (health.failed && !health.checking) checkPoolHealth(health);
+    return { warning: gap >= 0 && gap <= POOL_SILENCE_MS && seen - first > POOL_SILENCE_MS - 1000 ? 'light' : null };
+  },
   'chain.status': async () => {
-    const { at, st } = await held();
+    let health = poolHealth.get(keys);
+    if (keys && !health) poolHealth.set(keys, health = { misses: {} });
+    const { at, st } = await held().catch((e) => { if (health) health.failed = Date.now(); throw e; });
+    if (health) { health.failed = false; health.misses = {}; }
     return { height: st.height, synced: st.ready, peers: null, source: at, block_seconds: 30, tip_time: st.time };
   },
   // what the desktop does on the PC: steady answers for the screens' status reads, words for anything else
