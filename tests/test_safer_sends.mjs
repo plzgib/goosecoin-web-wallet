@@ -846,7 +846,8 @@ try {
     a.waiting.clear(); a.account(t.me).balance = 0n; a.down = 0; b.down = -1;
     await minutes(t, 13);
     const [first] = JSON.parse(data.get(KEY('sends')));
-    check(first.status === 'on its way' && first.at?.includes(BACKUP), 'seen only by the next send: the first still waits for the silent backup');
+    check(first.status === 'on its way' && first.at?.includes(BACKUP) && first.shown === now - 13 * MIN,
+      `seen only by the next send: the first still waits for the silent backup, last shown at that send (${first.shown})`);
     a.down = -1; b.down = 0; b.mine(); await t.tick();
     check(kept().split(',')[0] === 'in block 4', 'the backup comes back and shows the first send in its block');
     const [next] = bodies(b);   // offered to the primary too, once the page is back there
@@ -957,7 +958,8 @@ try {
     b.waiting.clear(); b.account(t.me).balance = 0n;
     await minutes(t, 13);
     check(bodies(a).length === 0 && kept() === 'on its way', `the primary shows it: not refused on the backup's word (${kept()})`);
-    check(JSON.parse(data.get(KEY('sends')))[0].at.includes(PRIMARY), 'the primary joins the pools that may have it');
+    const [line] = JSON.parse(data.get(KEY('sends')));
+    check(line.at.includes(PRIMARY) && now - line.shown < 3 * MIN, `the primary joins the pools that may have it, and its ten minutes start again (${line.shown})`);
     a.mine(); finish('made at the backup, kept by the primary');
   }
 } finally {
