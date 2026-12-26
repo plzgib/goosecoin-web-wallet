@@ -962,6 +962,116 @@ try {
     check(line.at.includes(PRIMARY) && now - line.shown < 3 * MIN, `the primary joins the pools that may have it, and its ten minutes start again (${line.shown})`);
     a.mine(); finish('made at the backup, kept by the primary');
   }
+
+  const wrongChain = '22'.repeat(32);
+  const stopAtPost = (a, taken = false) => {
+    const answer = a.answer.bind(a);
+    a.answer = (url, body) => {
+      if (!body) return answer(url, body);
+      a.answer = answer;
+      const reply = taken ? answer(url, body) : null;
+      a.down = -1;
+      if (!taken) throw new TypeError('fetch failed');
+      return reply;
+    };
+  };
+  const readsSince = (requests, start = requests.length) => (pool, path = '/api/tx') =>
+    requests.slice(start).some((r) => r.pool === pool && r.path === path && r.body === undefined);
+  const noRefusal = (t) => !t.events.some((e) => e.ev === 'refused');
+
+  { // The first backup offer does not wait for readiness.
+    const { t, a, b, requests, bodies, finish } = await pools();
+    stopAtPost(a); b.ready = false; await send(t);
+    const asked = readsSince(requests); await t.tick();
+    check(asked(a, '/api/status') && asked(b) && !a.posts.length && b.waiting.size === 1 &&
+      bodies(b).length === 1 && bodies(b)[0] === bodies(a)[0], 'the unready backup is asked and takes the original bytes at the next look');
+    const mined = readsSince(requests); b.ready = true; b.mine(); await t.tick();
+    check(mined(b) && kept() === 'in block 4', 'the ready backup shows the send in its block');
+    finish('first offer while the backup is unready');
+  }
+  for (const taken of [true, false]) {
+    const { t, a, b, requests, bodies, finish } = await pools(), what = taken ? 'retained by the primary' : 'retried at the primary';
+    stopAtPost(a, taken); b.ready = false; b.blind = true;
+    if (!taken) b.account(t.me).balance = 0n;
+    const s = await send(t), away = readsSince(requests); await t.tick();
+    await minutes(t, 12);
+    check(away(a, '/api/status') && away(b) && bodies(b).length > 0 && a.waiting.has(s.id) === taken &&
+      (taken || b.waiting.size === 0) && kept() === 'on its way' && noRefusal(t), `${what}: the unready backup says unknown for 12 minutes`);
+    const back = readsSince(requests);
+    now += 2 * MIN; a.down = 0; b.down = -1; await t.tick(); b.down = 0;
+    check(back(b, '/api/status') && back(a) && a.waiting.has(s.id) && (taken || bodies(a).length > 1),
+      `${what}: the page looks at the recovered primary with the send waiting`);
+    const mined = readsSince(requests); a.mine(); await t.tick();
+    check(mined(a) && kept() === 'in block 4', `${what}: the primary shows its block`);
+    finish(what);
+  }
+  for (const lost of [false, true]) {
+    const { t, a, b, requests, bodies, finish } = await pools(), what = lost ? 'primary lost the send' : 'primary kept the send';
+    stopAtPost(a, true); b.chainId = wrongChain;
+    const s = await send(t), away = readsSince(requests);
+    await minutes(t, lost ? 10 : 12);
+    check(away(a, '/api/status') && away(b, '/api/status') && a.waiting.has(s.id) && !bodies(b).length &&
+      kept() === 'on its way' && noRefusal(t), `${what}: the silent primary and wrong-chain backup leave the send on its way`);
+    if (lost) { a.waiting.clear(); a.account(t.me).balance = 0n; }
+    const back = readsSince(requests); a.down = 0; await t.tick();
+    if (lost) { await minutes(t, 1); a.mine(); } else { a.mine(); await t.tick(); }
+    check(back(a) && !bodies(b).length && (lost ? a.posts.length > 1 && !a.waiting.size && kept() === 'refused (not_taken)'
+      : kept() === 'in block 4'), `${what}: the recovered primary ${lost ? 'says unknown and the send is refused' : 'shows its block'}`);
+    finish(what, lost ? 0 : 1);
+  }
+  { // The backup took the bytes before it changed chains.
+    const { t, a, b, requests, bodies, finish } = await pools();
+    stopAtPost(a); const s = await send(t), offered = readsSince(requests);
+    await t.tick();
+    check(offered(b) && b.waiting.has(s.id) && bodies(b)[0] === bodies(a)[0], 'the backup takes the original bytes before changing chains');
+    b.chainId = wrongChain; a.account(t.me).balance = 0n;
+    a.down = 0; b.down = -1; await t.tick(); b.down = 0;
+    const away = readsSince(requests); await minutes(t, 13);
+    check(away(a) && away(b, '/api/status') && a.posts.length > 0 && !a.waiting.size && kept() === 'on its way' && noRefusal(t),
+      'the ready primary says unknown, but the backup on another chain may still have the send');
+    const back = readsSince(requests); a.down = -1; b.chainId = CHAIN; b.mine(); await t.tick();
+    check(back(b) && kept() === 'in block 4', 'back on this chain, the backup shows its block');
+    finish('backup changes chains after taking the send');
+  }
+  { // Returning to a primary below the backup's block leaves the line in its block.
+    const { t, a, b, requests, finish } = await pools();
+    stopAtPost(a); await send(t); const offered = readsSince(requests);
+    await t.tick(); b.mine(); await t.tick();
+    check(offered(b) && kept() === 'in block 4', 'the backup takes the send and shows it in block 4');
+    const lower = readsSince(requests);
+    a.down = 0; b.down = -1; await t.tick(); b.down = 0;
+    check(lower(b, '/api/status') && lower(a, '/api/account') && !lower(a) && a.height < b.height && kept() === 'in block 4',
+      'the page asks the lower primary for the account and keeps the line in the backup block');
+    const caughtUp = readsSince(requests);
+    pass(b, a); await t.tick();
+    check(caughtUp(a) && kept() === 'in block 4', 'the primary catches up and shows the same block');
+    finish('primary returns below the backup block');
+  }
+  { // One wallet follows both pools through the outage and makes a second payment.
+    const { t, a, b, requests, bodies, finish } = await pools();
+    stopAtPost(a, true); b.blind = true; b.ready = false;
+    const first = await send(t), lagging = readsSince(requests);
+    await t.tick();
+    check(lagging(b) && b.waiting.has(first.id) && bodies(b)[0] === bodies(a)[0] && kept() === 'on its way', 'send 1 reaches the lagging backup');
+    const showing = readsSince(requests);
+    b.blind = false; b.ready = true; await minutes(t, 1);
+    check(showing(b) && JSON.parse(data.get(KEY('sends')))[0]?.shown === now, 'the backup now shows send 1 waiting');
+    const offChain = readsSince(requests); b.chainId = wrongChain; await t.tick();
+    check(offChain(b, '/api/status') && offChain(a, '/api/status'), 'the page asks the wrong-chain backup and the silent primary');
+    const back = readsSince(requests);
+    a.down = 0; b.down = -1; a.mine(); await t.tick(); b.down = 0;
+    check(back(b, '/api/status') && back(a) && kept() === 'in block 4', 'the silent backup gives way to the primary, which shows send 1 in its block');
+    const caughtUp = readsSince(requests);
+    b.chainId = CHAIN; pass(a, b); a.down = -1; await t.tick(); a.down = 0;
+    check(caughtUp(b) && b.mined.get(first.id) === 4 && kept() === 'in block 4', 'the backup is back on this chain and shows send 1 in its block');
+    const firstBytes = bodies(), s = await t.call('wallet.send', { to: other.address, amount: '1' }), mined = readsSince(requests);
+    b.mine(); await t.tick();
+    const secondPaid = new Set([a, b].flatMap((pool) => [...pool.blocks.values()].flat()).filter((x) => x.to === otherHex).map((x) => x.id));
+    check(!s.error && bodies().length === firstBytes.length + 1 && b.posts.at(-1)?.id === s.id && mined(b) &&
+      secondPaid.size === 1 && secondPaid.has(s.id) && kept() === 'in block 4,in block 5' && noRefusal(t),
+      'send 2 goes out once at the backup and pays its own recipient once; both lines land without a refused event');
+    finish('send 1 through both pools', 1, firstBytes);
+  }
 } finally {
   rmSync(stage, { recursive: true, force: true });
 }
