@@ -5,11 +5,11 @@
 //
 // What the desktop does on the PC (mining, science, its own node, updates, bug reports, quitting) is not here: those
 // commands answer with code "web" and their screens are hidden (web.css). The Explorer, Pool and Leaderboard tabs
-// read the same node (the goose pool's) through reads.js, which checks blocks and cleans the pool's words.
+// read the pool in use through reads.js, which checks blocks and cleans the pool's words.
 import * as W from './wallet-core.js';
 import * as R from './reads.js';
 import NET from './net.js';
-import { COIN, FETCH_MS, NONCE_BELIEVABLE, fail, ask, get, dec, status, account, show, vaultHeld, vesting, explorer, explorerRead } from './node.js';
+import { COIN, FETCH_MS, NONCE_BELIEVABLE, fail, ask, get, dec, status, account, inUse, show, vaultHeld, vesting, explorer, explorerRead } from './node.js';
 
 const LOCK_MINUTES = 15;
 const ON_ITS_WAY_MAX = 16, RESEND_MS = 60000, GIVE_UP_MS = 10 * 60000, KEEP_ITEMS = 200, HISTORY_BLOCKS = 30;
@@ -110,7 +110,7 @@ function newPassword(a, k = 'password', what = 'password') {
   return pw;
 }
 
-// ------------------------------------------------------------------ the node (one, NET.node: the goose pool's; node.js reads it)
+// ------------------------------------------------------------------ sends to NET.node
 // The page does not read the answer to POST /api/tx (a node from before 1.0.6 has no CORS on it): it is sent as a simple
 // request, and where it went is asked afterwards (GET /api/tx). The send's id is known before it goes out.
 async function postTx(txHex) {
@@ -252,9 +252,9 @@ async function track(k, st) {
 }
 setInterval(tick, 15000);
 
-async function balanceOf(k, st) {
+async function balanceOf(k, st, at) {
   const open = openSends(k, sends());   // before the node is asked: one that lands meanwhile is in the one or the other
-  const a = await account(k.addr);
+  const a = await account(k.addr, at);
   const owed = unpaid(k, open, a.nonce);
   return {
     balance_base: a.balance.toString(), balance_goose: show(a.balance), spendable_goose: show(a.balance > owed ? a.balance - owed : 0n),
@@ -297,10 +297,10 @@ function contactsSave(a) {
 }
 
 // ------------------------------------------------------------------ the goose pool's numbers (read only)
-// The pool's read-only pages, on the same node: numbers, addresses and short cleaned names only reach a screen. (A node from
+// The active pool's read-only pages: numbers, addresses and short cleaned names only reach a screen. (A node from
 // before 1.0.6 has no CORS on a refusal (busy, no such page): it reads "did not answer".)
 async function poolPage(path) {
-  const { status: st, o } = await ask(path, 'the goose pool', POOL_MAX);
+  const { status: st, o } = await ask(path, 'the goose pool', POOL_MAX, inUse());
   if (st === 200 && o) return o;
   if (st === 404) return null;
   throw fail("the goose pool's answer does not read");
@@ -575,7 +575,7 @@ const COMMANDS = {
   'wallet.import': importCopy,
   'wallet.recover': recover,
   'wallet.password': changePassword,
-  'wallet.balance': async () => { const k = need(); return balanceOf(k, await status()); },
+  'wallet.balance': async () => { const k = need(), st = await status(); return balanceOf(k, st, inUse()); },
   'wallet.check_address': (a) => { const { bytes, ...v } = checkAddress(str(a, 'to')); return v; },
   'wallet.quote': async (a) => (await quote(a)).view,
   'wallet.send': send,
@@ -604,7 +604,7 @@ const COMMANDS = {
   },
   'chain.status': async () => {
     const st = await status();
-    return { height: st.height, synced: st.ready, peers: null, source: NET.node, block_seconds: 30, tip_time: st.time };
+    return { height: st.height, synced: st.ready, peers: null, source: inUse(), block_seconds: 30, tip_time: st.time };
   },
   // what the desktop does on the PC: steady answers for the screens' status reads, words for anything else
   'mining.status': () => ({ on: false, threads: 1, max_threads: 1, hashrate: 0, mode: 'pool', pool: null, shares: 0, blocks: 0, state: 'stopped' }),
