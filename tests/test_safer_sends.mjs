@@ -838,6 +838,128 @@ try {
     check(bodies(b).length === 1 && kept() === 'in block 4', `${path}: the send lands at the backup (${kept()})`);
     finish(`${path} fails at the primary`);
   }
+  { // Only the next send's check saw the first send at the backup.
+    const { t, a, b, bodies, finish } = await pools();
+    await send(t); b.offer(a.posts[0].raw); a.down = -1;
+    const second = await t.call('wallet.send', { to: other.address, amount: '1' });
+    check(!second.error && bodies(b).length === 1 && bodies(b)[0] !== bodies(a)[0], 'the next send goes after seeing the first at the backup');
+    a.waiting.clear(); a.account(t.me).balance = 0n; a.down = 0; b.down = -1;
+    await minutes(t, 13);
+    const [first] = JSON.parse(data.get(KEY('sends')));
+    check(first.status === 'on its way' && first.at?.includes(BACKUP), 'seen only by the next send: the first still waits for the silent backup');
+    a.down = -1; b.down = 0; b.mine(); await t.tick();
+    check(kept().split(',')[0] === 'in block 4', 'the backup comes back and shows the first send in its block');
+    const [next] = bodies(b);   // offered to the primary too, once the page is back there
+    finish('seen only by the next send', 1, bodies().filter((x) => x !== next));
+  }
+  { // The look has read ready, but must wait for the send lock while the primary restarts.
+    const { t, a } = await pools();
+    await send(t); a.blind = true; now += 11 * MIN; await t.tick();
+    let release, queued;
+    const gate = new Promise((r) => { release = r; });
+    const waiting = new Promise((r) => { queued = r; });
+    const held = navigator.locks.request(KEY('sends'), () => gate);
+    navigator.locks = { request: (name, fn) => { queued(true); return locks.request(name, fn); } };
+    const look = t.tick();
+    check(await Promise.race([waiting, look]), 'the look has reached the send lock');
+    a.waiting.clear(); a.blind = false; a.ready = false;
+    release(); await Promise.all([held, look]); navigator.locks = locks;
+    check(kept() === 'on its way' && !t.events.some((e) => e.ev === 'refused'), 'readiness from before the lock cannot give up the send');
+    a.ready = true; await t.tick();
+    check(kept() === 'refused (not_taken)', 'once ready again, the primary still shows nothing and the send is refused');
+  }
+  for (const primaryMines of [true, false]) {
+    // The backup only got the bytes from the network, and nobody looked there. The first send may be refused.
+    // The next send takes the same number, so exactly one can land whichever pool mines first.
+    const { t, a, b, requests } = await pools(), who = primaryMines ? 'primary' : 'backup';
+    const first = await send(t, '3'); b.offer(a.posts[0].raw);
+    a.waiting.clear(); a.account(t.me).balance = 2n * COIN;
+    await minutes(t, 11);
+    check(kept() === 'refused (not_taken)' && a.posts.length > 1 && a.waiting.size === 0 && requests.every((r) => r.pool === a),
+      `${who} mines first: the primary refuses the bytes and the backup was never asked`);
+    const next = await send(t);
+    check(!next.error && a.waiting.get(next.id)?.nonce === 0n && b.waiting.get(first.id)?.nonce === 0n,
+      `${who} mines first: the replacement takes the first send's number`);
+    const winner = primaryMines ? a : b, loser = primaryMines ? b : a, waiting = loser.waiting;
+    winner.mine(); pass(winner, loser); loser.waiting = waiting; loser.mine();
+    check(paid(a, b) === 1 && winner.mined.has((primaryMines ? next : first).id), `${who} mines first: only its payment lands`);
+  }
+  { // The page closes during the outage, before the first offer to the backup.
+    const { t, a, b, bodies, finish } = await pools();
+    await send(t); a.down = -1;
+    fire(t, 'pagehide'); tabs = [];
+    check(bodies(b).length === 0, 'the backup has had no offer before the page closes');
+    const u = await tab(true); await u.call('wallet.unlock', { password: PW }); await settle();
+    check(bodies(b).length === 1 && bodies(b)[0] === bodies(a)[0], 'the reopened page offers the saved bytes to the backup');
+    b.mine(); await u.tick();
+    check(kept() === 'in block 4', 'the reopened page sees the payment land');
+    finish('reopened before the first backup offer');
+  }
+  { // The other pool has to say unknown before the wallet can give up the send.
+    const { t, a, b, requests } = await pools();
+    await send(t); a.waiting.clear(); a.down = -1;
+    for (const pool of [a, b]) pool.account(t.me).balance = 0n;
+    await t.tick(); a.down = 0; b.down = -1; await t.tick(); b.down = 0;
+    now += 11 * MIN; await t.tick();   // offer at the primary, so the next look can reach the refusal check
+    const answer = b.answer.bind(b), fetch = globalThis.fetch;
+    b.answer = (url, body) => new URL(url).pathname === '/api/tx' && !body ? { status: 'starting' } : answer(url, body);
+    for (const [what, status] of [['an unrecognized status', 0], ['HTTP 500', 500], ['a non-JSON body', 200]]) {
+      const asked = requests.length;
+      b.broken = { '/api/tx': status };
+      if (status === 200) globalThis.fetch = async (url, o) => {
+        const reply = await fetch(url, o), { origin, pathname } = new URL(url);
+        return origin === BACKUP && pathname === '/api/tx' && !posts(o) ? new Response('not JSON') : reply;
+      };
+      try { await t.tick(); } finally { globalThis.fetch = fetch; }
+      check(requests.slice(asked).some((r) => r.pool === b && r.path === '/api/tx' && r.body === undefined) &&
+        kept() === 'on its way', `the backup answers with ${what}: the send stays on its way`);
+    }
+    b.broken = {}; b.answer = answer; b.ready = false; await t.tick();
+    check(kept() === 'on its way', 'the backup answers unknown while it is catching up: the send stays on its way');
+    b.ready = true; await t.tick();
+    check(kept() === 'refused (not_taken)', 'the backup finally answers unknown and the send is refused');
+  }
+  { // Two tabs look at once when the primary goes silent.
+    const { t, a, b, bodies, finish } = await pools();
+    await send(t);
+    const u = await tab(true); await u.call('wallet.unlock', { password: PW }); await settle();
+    a.down = -1; await Promise.all([t.tick(), u.tick()]);
+    const [saved] = JSON.parse(data.get(KEY('sends')));
+    check(saved.at?.length === 2 && saved.at.includes(PRIMARY) && saved.at.includes(BACKUP) &&
+      bodies(b).length === 1 && bodies(b)[0] === bodies(a)[0], 'simultaneous looks leave both pools recorded and offer the bytes once to the backup');
+    b.mine(); await t.tick();
+    check(kept() === 'in block 4', 'the two tabs keep one payment in its block');
+    finish('two tabs look during the outage');
+  }
+  { // The primary moves to another chain between the quote and the signing.
+    const { t, a, b, bodies, finish } = await pools(), answer = a.answer.bind(a);
+    a.answer = (url, body) => {
+      const reply = answer(url, body);
+      if (new URL(url).pathname === '/api/account') a.chainId = '22'.repeat(32);
+      return reply;
+    };
+    const s = await send(t);
+    check(/another chain/.test(s.error || '') && bodies().length === 0 && kept() === '', `nothing is signed or saved for a pool that left the chain (${s.error || 'sent'})`);
+    const next = await send(t); b.mine();
+    check(!next.error && bodies(a).length === 0, `the next try goes to the backup (${next.error || 'sent'})`);
+    finish('the primary left the chain before the signing');
+  }
+  { // No answer about the first send does not count as shown.
+    const { t, a, bodies, finish } = await pools();
+    await send(t); a.broken = { '/api/tx': 503 };
+    const next = await send(t, '2');
+    check(/not shown up/.test(next.error || '') && bodies().length === 1, `the second send waits while the lookup of the first has no answer (${next.error || 'sent'})`);
+    a.mine(); finish('no answer about the first send');
+  }
+  { // Made at the backup, which lost it. The primary has it from the network, and is asked though it was never given it.
+    const { t, a, b, bodies, finish } = await pools();
+    a.down = -1; await send(t); a.offer(b.posts[0].raw); a.down = 0;
+    b.waiting.clear(); b.account(t.me).balance = 0n;
+    await minutes(t, 13);
+    check(bodies(a).length === 0 && kept() === 'on its way', `the primary shows it: not refused on the backup's word (${kept()})`);
+    check(JSON.parse(data.get(KEY('sends')))[0].at.includes(PRIMARY), 'the primary joins the pools that may have it');
+    a.mine(); finish('made at the backup, kept by the primary');
+  }
 } finally {
   rmSync(stage, { recursive: true, force: true });
 }

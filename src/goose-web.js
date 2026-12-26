@@ -201,7 +201,10 @@ async function tick() {
       const sig = JSON.stringify(b);
       if (keys === k && sig !== balSeen) { balSeen = sig; emit('balance', b); }
     } catch (e) { if (e.hidden !== undefined) lost = '/api/account?addr=' + W.hex(k.addr); }   // the next tick
-    if (navigator.locks) lost = await exclusive(() => track(k, st, at)) || lost;
+    if (navigator.locks) lost = await exclusive(async () => {
+      const s = NET.backup ? await status(at).catch(() => null) : st;   // again: a send may have held the lock for long
+      return s ? track(k, s, at) : '/api/status';
+    }) || lost;
     // asked once more at no fixed pool, so that node.js can move the page for the next piece of work. After the lock, and
     // still within this look, so no two of these run at once
     if (NET.backup && lost) await get(lost).catch(() => {});
@@ -218,7 +221,7 @@ const refuse = (x, code, st) => {
 // whether the pool `at` has a send, waiting or in a block; null when it does not say
 const shows = (id, at) => get('/api/tx?id=' + id, at).then((o) => ['waiting', 'mined'].includes(o.status) || (o.status === 'unknown' ? false : null), () => null);
 // With two pools a line keeps `at`: the pools its bytes were given to, saved before they go there (one without it: NET.node),
-// and the pools that showed it to a look. Of those, the ones this page has, and `more`.
+// and the pools that showed it to a look or to a later send. Of those, the ones this page has, and `more`.
 const given = (x, more) => [NET.node, NET.backup].filter((p) => p === more || (x && (Array.isArray(x.at) ? x.at.includes(p) : p === NET.node)));
 // Where each send is, by its id (GET /api/tx). Asked at every look: a send on its way, one in the newest 10 blocks, and one
 // refused less than 120 blocks ago. Asked every half hour: a send in a block until a look finds it 2,880 blocks down, where no
@@ -270,7 +273,7 @@ async function track(k, st, at) {
       if (other) {
         up ??= await status(other).catch(() => ({}));
         const there = up.raw ? await shows(x.id, other) : null;
-        if (there) x.shown = now;
+        if (there) { x.at = given(x, other); x.shown = now; }
         if (there !== false || !up.ready) continue;
       }
       refuse(x, 'not_taken', st);
@@ -399,7 +402,12 @@ async function send(a) {
       // and one seen in a block whose number it does not: the other pool may have shown them
       for (const x of mine) if (x.status.startsWith('in block')) x.checked = 0;   // its block may have left the chain: the next look asks
       const before = NET.backup ? open.filter((x) => x.status === 'on its way' || mine.includes(x)) : mine.filter((x) => x.status === 'on its way');
-      if (!(await Promise.all(before.map((x) => shows(x.id, at)))).every(Boolean)) {
+      const seen = await Promise.all(before.map((x) => shows(x.id, at)));
+      if (NET.backup) {   // kept as a look keeps it, also when this send stops below
+        before.forEach((x, i) => { if (seen[i]) { x.at = given(x, at); x.shown = Date.now(); } });
+        saveSends(list);
+      }
+      if (!seen.every(Boolean)) {
         if (NET.backup) throw fail('an earlier send has not shown up at the pool in use yet: wait until it does, then send this one (this can take 10 minutes, or longer while a pool does not answer)');
         throw fail('an earlier send has not shown up at the node yet: wait until it does (at most 10 minutes), then send this one');
       }
