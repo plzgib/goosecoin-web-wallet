@@ -118,7 +118,7 @@ async function pools() {
     const pool = route(url), path = new URL(url).pathname;
     const body = posts(o) ? o.body : undefined;
     requests.push({ pool, path, body, saved: body === undefined ? null : data.get(KEY('sends')) });
-    return pool.down || 0;
+    return pool.down || (!body && pool.broken?.[path]) || 0;   // broken: the reads that fail, by path, with their HTTP status
   };
   const bodies = (pool) => requests.filter((r) => r.body !== undefined && (!pool || r.pool === pool)).map((r) => r.body);
   const finish = (what, count = 1, sent = bodies()) => {
@@ -811,6 +811,32 @@ try {
     a.mine(); await u.tick();
     check(kept() === 'in block 4', 'the saved send can still land after reopening');
     finish('reopened during an outage');
+  }
+  // The backup got the send over the network and showed it, then went silent, and the primary lost it.
+  for (const seen of ['waiting', 'in a block', 'in a block above its tip']) {
+    const { t, a, b, bodies, finish } = await pools();
+    await send(t); b.offer(a.posts[0].raw); a.down = -1;
+    if (seen !== 'waiting') b.mine();
+    if (seen === 'in a block above its tip') b.height--;
+    await t.tick();
+    a.waiting.clear(); a.account(t.me).balance = 0n; a.height = 9; a.down = 0; b.down = -1;
+    await minutes(t, 13);
+    check(bodies(b).length === 0 && kept() === 'on its way', `shown ${seen} by the silent backup, never offered to it: not refused without its word (${kept()})`);
+    b.down = 0; b.height = 9; b.mine();
+    finish(`shown ${seen} by the backup only`);
+  }
+  // The primary answers for its status, but not for the account or the lookup.
+  for (const path of ['/api/account', '/api/tx']) {
+    const { t, a, b, bodies, finish } = await pools(), source = async () => (await t.call('chain.status')).source;
+    a.broken = { [path]: 500 };
+    const s = await send(t); await t.tick();
+    check(await source() === PRIMARY, `${path}: an ordinary refusal does not move the page`);
+    a.broken[path] = 503; await t.tick();
+    check(await source() === BACKUP && bodies(b).length === 0, `${path}: no answer moves the page, after the look in hand`);
+    if (s.error) await send(t);
+    await t.tick(); b.mine(); await t.tick();
+    check(bodies(b).length === 1 && kept() === 'in block 4', `${path}: the send lands at the backup (${kept()})`);
+    finish(`${path} fails at the primary`);
   }
 } finally {
   rmSync(stage, { recursive: true, force: true });

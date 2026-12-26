@@ -9,7 +9,7 @@
 import * as W from './wallet-core.js';
 import * as R from './reads.js';
 import NET from './net.js';
-import { COIN, FETCH_MS, NONCE_BELIEVABLE, fail, ask, get, dec, status, account, inUse, hold, show, vaultHeld, vesting, explorer, explorerRead } from './node.js';
+import { COIN, FETCH_MS, NONCE_BELIEVABLE, fail, ask, get, dec, status, account, hold, show, vaultHeld, vesting, explorer, explorerRead } from './node.js';
 
 const LOCK_MINUTES = 15;
 const ON_ITS_WAY_MAX = 16, RESEND_MS = 60000, GIVE_UP_MS = 10 * 60000, KEEP_ITEMS = 200, HISTORY_BLOCKS = 30;
@@ -195,12 +195,16 @@ async function tick() {
     if (tipSeen !== st.height) { tipSeen = st.height; emit('block', { height: st.height, time: st.time }); }
     if (!keys) return;
     const k = keys;
+    let lost;   // a question this look's pool gave no answer to (node.js marks those errors with `hidden`, never a refusal)
     try {
       const b = await balanceOf(k, st, at);
       const sig = JSON.stringify(b);
       if (keys === k && sig !== balSeen) { balSeen = sig; emit('balance', b); }
-    } catch { /* the next tick */ }
-    if (navigator.locks) await exclusive(() => track(k, st, at));
+    } catch (e) { if (e.hidden !== undefined) lost = '/api/account?addr=' + W.hex(k.addr); }   // the next tick
+    if (navigator.locks) lost = await exclusive(() => track(k, st, at)) || lost;
+    // asked once more at no fixed pool, so that node.js can move the page for the next piece of work. After the lock, and
+    // still within this look, so no two of these run at once
+    if (NET.backup && lost) await get(lost).catch(() => {});
   } catch (e) {
     console.error(e);
   } finally {
@@ -213,8 +217,8 @@ const refuse = (x, code, st) => {
 };
 // whether the pool `at` has a send, waiting or in a block; null when it does not say
 const shows = (id, at) => get('/api/tx?id=' + id, at).then((o) => ['waiting', 'mined'].includes(o.status) || (o.status === 'unknown' ? false : null), () => null);
-// With two pools a line keeps `at`, the pools its bytes were given to, saved before they go there (one without it: NET.node).
-// Of those, the ones this page has, and `more`.
+// With two pools a line keeps `at`: the pools its bytes were given to, saved before they go there (one without it: NET.node),
+// and the pools that showed it to a look. Of those, the ones this page has, and `more`.
 const given = (x, more) => [NET.node, NET.backup].filter((p) => p === more || (x && (Array.isArray(x.at) ? x.at.includes(p) : p === NET.node)));
 // Where each send is, by its id (GET /api/tx). Asked at every look: a send on its way, one in the newest 10 blocks, and one
 // refused less than 120 blocks ago. Asked every half hour: a send in a block until a look finds it 2,880 blocks down, where no
@@ -225,16 +229,18 @@ const given = (x, more) => [NET.node, NET.backup].filter((p) => p === more || (x
 // given to) does not show it either: while that one gives no answer, is on another chain or is catching up, it stays on its way.
 async function track(k, st, at) {
   const list = sends(), now = Date.now();
-  let up;   // the other pool's status, asked once a look at most
+  let up, lost;   // the other pool's status, asked once a look at most; the last lookup that `at` did not answer, for tick
   for (const x of list) {
     if (x.height > st.height) continue;   // a node that has not reached a send's block cannot take it back
     const deep = x.height == null ? 0 : st.height - x.height;
     const due = x.status === 'on its way' || (x.status.startsWith('in block') && deep < 10) || st.height - x.refusedAt < 120
       || ((deep < 2880 || x.raw) && now - (x.checked || 0) > 1800000);
     if (!due) continue;
+    const path = '/api/tx?id=' + x.id;
     let o;
-    try { o = await get('/api/tx?id=' + x.id, at); } catch { continue; }
+    try { o = await get(path, at); } catch (e) { if (e.hidden !== undefined) lost = path; continue; }
     x.checked = now;
+    if (NET.backup && ['waiting', 'mined'].includes(o.status)) x.at = given(x, at);   // it has the send, whoever gave it
     if (o.status === 'mined') {
       let h;
       try { h = Number(dec(o.height, 'height')); } catch { continue; }
@@ -271,6 +277,7 @@ async function track(k, st, at) {
     }
   }
   saveSends(list);
+  return lost;
 }
 setInterval(tick, 15000);
 
@@ -322,7 +329,7 @@ function contactsSave(a) {
 // The active pool's read-only pages: numbers, addresses and short cleaned names only reach a screen. (A node from
 // before 1.0.6 has no CORS on a refusal (busy, no such page): it reads "did not answer".)
 async function poolPage(path) {
-  const { status: st, o } = await ask(path, 'the goose pool', POOL_MAX, inUse());
+  const { status: st, o } = await ask(path, 'the goose pool', POOL_MAX, NET.backup ? await hold() : NET.node);
   if (st === 200 && o) return o;
   if (st === 404) return null;
   throw fail("the goose pool's answer does not read");
@@ -606,7 +613,7 @@ const COMMANDS = {
   'wallet.import': importCopy,
   'wallet.recover': recover,
   'wallet.password': changePassword,
-  'wallet.balance': async () => { const k = need(), st = await status(); return balanceOf(k, st, inUse()); },
+  'wallet.balance': async () => { const k = need(), { at, st } = await held(); return balanceOf(k, st, at); },
   'wallet.check_address': (a) => { const { bytes, ...v } = checkAddress(str(a, 'to')); return v; },
   'wallet.quote': async (a) => (await quote(a)).view,
   'wallet.send': send,
@@ -634,8 +641,8 @@ const COMMANDS = {
     return o.ready === true ? R.poolScience(o) : { ready: false };
   },
   'chain.status': async () => {
-    const st = await status();
-    return { height: st.height, synced: st.ready, peers: null, source: inUse(), block_seconds: 30, tip_time: st.time };
+    const { at, st } = await held();
+    return { height: st.height, synced: st.ready, peers: null, source: at, block_seconds: 30, tip_time: st.time };
   },
   // what the desktop does on the PC: steady answers for the screens' status reads, words for anything else
   'mining.status': () => ({ on: false, threads: 1, max_threads: 1, hashrate: 0, mode: 'pool', pool: null, shares: 0, blocks: 0, state: 'stopped' }),
