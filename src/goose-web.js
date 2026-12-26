@@ -61,7 +61,7 @@ const NONE = () => fail('there is no wallet yet', 'no_wallet');
 
 // ------------------------------------------------------------------ Argon2id off the page's thread (kdf-worker.js)
 // A phone can stop the worker without a word, so each Argon2 pass gets 60 s: 180 s for the 3 passes both wallets write.
-// A PC takes about half a second for them, and up to 22 s with no JavaScript compiler at all, as a phone has it in its
+// A PC takes about half a second for them, and up to 23 s with no JavaScript compiler at all, as a phone has it in its
 // strict security mode: that leaves a slow phone about 8 times as long.
 const PASS_MS = 60000;
 function kdf(password, salt, m, t, p) {
