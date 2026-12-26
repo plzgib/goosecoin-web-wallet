@@ -984,7 +984,8 @@ try {
     stopAtPost(a); b.ready = false; await send(t);
     const asked = readsSince(requests); await t.tick();
     check(asked(a, '/api/status') && asked(b) && !a.posts.length && b.waiting.size === 1 &&
-      bodies(b).length === 1 && bodies(b)[0] === bodies(a)[0], 'the unready backup is asked and takes the original bytes at the next look');
+      bodies(b).length === 1 && bodies(b)[0] === bodies(a)[0] && kept() === 'on its way' && noRefusal(t),
+      'the unready backup is asked and takes the original bytes at the next look');
     const mined = readsSince(requests); b.ready = true; b.mine(); await t.tick();
     check(mined(b) && kept() === 'in block 4', 'the ready backup shows the send in its block');
     finish('first offer while the backup is unready');
@@ -999,8 +1000,8 @@ try {
       (taken || b.waiting.size === 0) && kept() === 'on its way' && noRefusal(t), `${what}: the unready backup says unknown for 12 minutes`);
     const back = readsSince(requests);
     now += 2 * MIN; a.down = 0; b.down = -1; await t.tick(); b.down = 0;
-    check(back(b, '/api/status') && back(a) && a.waiting.has(s.id) && (taken || bodies(a).length > 1),
-      `${what}: the page looks at the recovered primary with the send waiting`);
+    check(back(b, '/api/status') && back(a) && a.waiting.has(s.id) && (taken || bodies(a).length > 1) &&
+      kept() === 'on its way' && noRefusal(t), `${what}: the page looks at the recovered primary with the send waiting`);
     const mined = readsSince(requests); a.mine(); await t.tick();
     check(mined(a) && kept() === 'in block 4', `${what}: the primary shows its block`);
     finish(what);
@@ -1071,6 +1072,29 @@ try {
       secondPaid.size === 1 && secondPaid.has(s.id) && kept() === 'in block 4,in block 5' && noRefusal(t),
       'send 2 goes out once at the backup and pays its own recipient once; both lines land without a refused event');
     finish('send 1 through both pools', 1, firstBytes);
+  }
+  { // The page moves to the backup while the send waits for its lock.
+    const { t, a, b, requests, finish } = await pools();
+    b.account(t.me).nonce = 5n;
+    let status;
+    navigator.locks = { request: async (name, fn) => {
+      if (name === KEY('sends') && !status) {
+        a.down = -1;
+        try { status = await t.call('chain.status'); } finally { a.down = 0; }
+      }
+      return locks.request(name, fn);
+    } };
+    const s = await send(t).finally(() => { navigator.locks = locks; });
+    const reads = requests.filter((r) => r.path === '/api/account');
+    const offers = requests.filter((r) => r.body !== undefined);
+    check(status?.source === BACKUP, 'the page moves to the backup before taking the lock');
+    check(!s.error, 'the send succeeds after the page moves');
+    check(reads.length === 2 && reads.every((r) => r.pool === a) && offers.length === 1 && offers[0].pool === a,
+      'both account reads and the POST stay at the primary');
+    check(a.posts[0]?.nonce === 0n, 'the posted send uses the primary account number');
+    a.mine(); b.down = -1; await t.tick();
+    check(kept() === 'in block 4', 'the primary shows the send in its block');
+    finish('page moves while the send waits for its lock');
   }
 } finally {
   rmSync(stage, { recursive: true, force: true });

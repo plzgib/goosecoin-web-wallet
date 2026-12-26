@@ -107,7 +107,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--net", choices=sorted(NETS), default="main")
     ap.add_argument("--node", help="the node the page talks to (default: the goose pool's, for main)")
-    ap.add_argument("--backup", help="a second node the page can read")
+    ap.add_argument("--backup", help="a second node the page can read and offer saved sends to")
     ap.add_argument("--chain-id", help="the rehearsal's CHAIN_ID, when it has its own first block time")
     ap.add_argument("--genesis-time", type=int, help="that first block time (with --chain-id)")
     ap.add_argument("--out", default=str(WEB / "dist"))
