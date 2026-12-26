@@ -14,6 +14,7 @@ import { FakeNode } from './fake-node.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url)), ROOT = join(HERE, '..', 'goosecoin');
 const SRC = process.argv[2] || join(HERE, '.page');
 const NET = 'goosecoin-3-test', CHAIN = '11'.repeat(32), PW = 'correct horse battery', COIN = 100000000n, MIN = 60000;
+const PRIMARY = 'https://node.example', BACKUP = 'https://backup.example';
 const KEY = (k) => `goose-web/${NET}/${k}`;
 
 let ok = 0, bad = 0;
@@ -30,6 +31,7 @@ const here = new AsyncLocalStorage();   // which tab the running code belongs to
 let tabs = [], data = new Map(), tails = new Map();
 let node, route = () => node;   // which node answers a request
 let dropped = () => false;      // requests that never arrive
+let outage = () => 0;           // 0 answers normally, -1 is silent, otherwise an HTTP status
 let argon = 0, noMemory = false, whileArgon = () => {};   // whileArgon: something that happens while a key file opens
 
 const fire = (t, ev, e = {}) => here.run(t, () => (t.on[ev] || []).forEach((fn) => fn(e)));
@@ -53,23 +55,34 @@ globalThis.Worker = class {
   terminate() {}
 };
 globalThis.fetch = async (url, o = {}) => {
-  if (dropped(String(url), o)) throw new TypeError('fetch failed');
-  const v = route(String(url), o).answer(String(url), o.body);
+  url = String(url);
+  const status = outage(url, o);
+  if (status === -1 || dropped(url, o)) throw new TypeError('fetch failed');
+  if (status) return new Response(null, { status });
+  const v = route(url, o).answer(url, o.body);
   return new Response(o.mode === 'no-cors' ? '' : JSON.stringify(v || { error: 'not_found' }), { status: v ? 200 : 404 });
 };
 
 const stage = mkdtempSync(join(tmpdir(), 'goose-web-sends-'));
+const modules = ['goose-web.js', 'node.js', 'wallet-core.js', 'core.js', 'message.js', 'reads.js'];
+const net = { net: NET, chainId: CHAIN, node: PRIMARY, minFee: '1000000', genesisTime: 1700000000, version: 'test' };
+const writeNet = (dir, config) => writeFileSync(join(dir, 'net.js'), `export default ${JSON.stringify(config)};\n`);
 writeFileSync(join(stage, 'package.json'), '{"type":"module"}\n');
-for (const f of ['goose-web.js', 'node.js', 'wallet-core.js', 'core.js', 'message.js', 'reads.js']) cpSync(join(SRC, f), join(stage, f));
-writeFileSync(join(stage, 'net.js'), `export default ${JSON.stringify({ net: NET, chainId: CHAIN, node: 'https://node.example', minFee: '1000000', genesisTime: 1700000000, version: 'test' })};\n`);
+for (const f of modules) cpSync(join(SRC, f), join(stage, f));
+writeNet(stage, net);
 symlinkSync(join(ROOT, 'web', 'vendor'), join(stage, 'node_modules'), 'junction');
 
 // One more tab of the wallet. call() answers the command's answer, or { error, code } when it is refused.
-async function tab() {
+async function tab(backup = false) {
+  const dir = backup ? mkdtempSync(join(stage, 'tab-')) : stage;
+  if (backup) {
+    for (const f of modules) cpSync(join(stage, f), join(dir, f));
+    writeNet(dir, { ...net, backup: BACKUP });
+  }
   const t = { on: {}, timers: {}, window: {}, events: [] };
   t.window.top = t.window.self = t.window;
   tabs.push(t);
-  await here.run(t, () => import(`${pathToFileURL(join(stage, 'goose-web.js')).href}?tab=${Math.random()}`));
+  await here.run(t, () => import(`${pathToFileURL(join(dir, 'goose-web.js')).href}?tab=${Math.random()}`));
   const G = t.window.goose;
   for (const ev of ['locked', 'refused', 'landed']) G.on(ev, (e) => t.events.push({ ev, ...e }));
   t.call = (name, args = {}) => here.run(t, () => G.call(name, args).catch((e) => ({ error: e.message, code: e.code })));
@@ -78,14 +91,16 @@ async function tab() {
   t.wallet = async () => (await t.call('app.info')).wallet;
   return t;
 }
-// A new world: one node, one tab with a new wallet that holds 100 GOOSE.
-async function start() {
-  tabs = []; data = new Map(); tails = new Map(); route = () => node; dropped = () => false; noMemory = false; navigator.locks = locks;
+// A new world: one tab with a new wallet that holds 100 GOOSE.
+async function start(backup) {
+  tabs = []; data = new Map(); tails = new Map(); dropped = () => false; outage = () => 0; noMemory = false; navigator.locks = locks;
   node = new FakeNode(NET, CHAIN);
-  const t = await tab();
+  route = (url) => backup && new URL(url).origin === BACKUP ? backup : node;
+  const t = await tab(!!backup);
   t.address = (await t.call('wallet.create', { password: PW })).address;
   t.me = W.hex(W.decodeAddress(t.address));
   node.account(t.me).balance = 100n * COIN;
+  if (backup) backup.account(t.me).balance = 100n * COIN;
   await settle();
   return t;
 }
@@ -96,6 +111,31 @@ const kept = () => JSON.parse(data.get(KEY('sends'))).map((x) => x.status).join(
 const statuses = async (t) => (await t.call('wallet.activity')).items.map((x) => x.status).reverse();   // oldest first
 const minutes = async (t, n) => { for (let i = 0; i < n; i++) { now += MIN; await t.tick(); } };
 const posts = (o) => o.method === 'POST';
+
+async function pools() {
+  const b = new FakeNode(NET, CHAIN), t = await start(b), a = node, requests = [];
+  outage = (url, o) => {
+    const pool = route(url), path = new URL(url).pathname;
+    const body = posts(o) ? o.body : undefined;
+    requests.push({ pool, path, body, saved: body === undefined ? null : data.get(KEY('sends')) });
+    return pool.down || 0;
+  };
+  const bodies = (pool) => requests.filter((r) => r.body !== undefined && (!pool || r.pool === pool)).map((r) => r.body);
+  const finish = (what, count = 1, sent = bodies()) => {
+    check(paid(a, b) === count, `${what}: ${count ? 'paid exactly once' : 'never paid'}`);
+    check(new Set(sent).size === 1, `${what}: only one signed payment was ever made`);
+  };
+  return { t, a, b, requests, bodies, finish };
+}
+function paid(...pools) {
+  const sends = pools.flatMap((n) => [...n.blocks.values()].flat());
+  return new Set(sends.filter((s) => s.to === toHex).map((s) => s.id)).size;
+}
+function pass(from, to) {
+  to.height = from.height;
+  to.accounts = new Map([...from.accounts].map(([addr, a]) => [addr, { ...a }]));
+  for (const key of ['blocks', 'mined', 'waiting']) to[key] = new Map(from[key]);
+}
 
 try {
   // ---------------------------------------------------------------- sends
@@ -647,6 +687,130 @@ try {
     check(/memory/.test(none.error || ''), `out of memory is said in plain words (${none.error})`);
     noMemory = false;
     check(!(await t.call('wallet.unlock', { password: PW })).error, 'and the wallet opens when the memory is there');
+  }
+
+  // ---------------------------------------------------------------- two pools
+  {
+    const { t, a, requests, bodies, finish } = await pools();
+    const s = await send(t);
+    a.mine(); await t.tick();
+    check(!s.error && kept() === 'in block 4' && bodies(a).length === 1, 'the primary takes the send');
+    check(requests.every((r) => r.pool === a) && requests.some((r) => r.path === '/api/account') &&
+      requests.some((r) => r.path === '/api/tx' && r.body === undefined), 'the send and its lookups stay at the primary');
+    finish('both pools up');
+  }
+  { // Lose the primary at the POST boundary, on either side of it taking the bytes.
+    for (const taken of [false, true]) {
+      const { t, a, b, requests, bodies, finish } = await pools();
+      const answer = a.answer.bind(a), when = taken ? 'after the POST' : 'before the POST arrives';
+      a.answer = (url, body) => {
+        if (!body) return answer(url, body);
+        if (!taken) { a.down = -1; throw new TypeError('fetch failed'); }
+        const reply = answer(url, body);
+        a.down = -1;
+        return reply;
+      };
+      await send(t);
+      const post = requests.findIndex((r) => r.body !== undefined);
+      check(requests.slice(0, post).some((r) => r.path === '/api/account') && bodies(a).length === 1 &&
+        a.waiting.size === Number(taken) && requests.every((r) => r.pool === a) && kept() === 'on its way',
+        `${when}: the send uses the primary's account number and never tries the backup`);
+      await t.tick();
+      check(b.waiting.size === 1 && bodies(b)[0] === bodies(a)[0], `${when}: the next look offers the saved bytes to the backup`);
+      b.mine(); await t.tick();
+      check(kept() === 'in block 4', `${when}: the backup shows its block`);
+      finish(when);
+    }
+  }
+  {
+    const { t, a, b, finish } = await pools();
+    await send(t); a.down = 502; b.blind = true;
+    await t.tick(); a.mine(); await minutes(t, 12);
+    check(b.asked.includes('/api/tx') && b.height < a.height && kept() === 'on its way' &&
+      !t.events.some((e) => e.ev === 'refused'), 'the lagging backup never gives up on the send that landed at the primary');
+    finish('primary mines while the backup lags');
+  }
+  {
+    for (const away of [9, 30]) {
+      const { t, a, b, bodies, finish } = await pools();
+      await send(t); a.waiting.clear(); a.down = -1;
+      for (const pool of [a, b]) pool.account(t.me).balance = 0n;
+      now += 20 * MIN; await t.tick();
+      check(bodies(b).length > 0, 'the first backup offer starts a new ten minutes');
+      await minutes(t, away);
+      check(kept() === 'on its way' && !t.events.some((e) => e.ev === 'refused'), `still on its way after ${away} minutes with no primary answer`);
+      const asked = a.asked.length;
+      a.down = 0; await t.tick();
+      if (away === 9) {
+        check(kept() === 'on its way', 'both say unknown, but the backup was first offered it only nine minutes ago');
+        await minutes(t, 2);
+      }
+      check(a.asked.slice(asked).includes('/api/tx') && kept() === 'refused (not_taken)',
+        'refused once both pools answer unknown and ten minutes have passed');
+      a.mine(); b.mine();
+      finish(`neither pool takes it after ${away} minutes away`, 0);
+    }
+  }
+  {
+    const { t, a, b, bodies, finish } = await pools();
+    b.chainId = '22'.repeat(32);
+    await send(t); a.down = 503;
+    await minutes(t, 31);
+    check(b.asked.includes('/api/status') && bodies(b).length === 0 && kept() === 'on its way' &&
+      !t.events.some((e) => e.ev === 'refused'), 'a backup on another chain gets no POST and cannot cause a refusal');
+    a.mine();
+    finish('backup on another chain');
+  }
+  {
+    const { t, a, b, bodies, finish } = await pools();
+    await send(t); a.down = 504; await t.tick();
+    check(bodies(b).length > 0 && kept() === 'on its way', 'the backup has the send during the outage');
+    a.mine(); a.down = 0; b.down = -1; await t.tick();
+    check(kept() === 'in block 4', 'the primary returns with the send in a block');
+    b.down = 0; pass(a, b);
+    finish('primary comes back with the block');
+  }
+  {
+    const { t, a, b, bodies, finish } = await pools();
+    await send(t); a.down = -1; b.blind = true; await t.tick();
+    const first = bodies(), next = () => t.call('wallet.send', { to: other.address, amount: '1' });
+    check(b.waiting.size === 1 && /not shown up/.test((await next()).error || '') && bodies().length === first.length &&
+      kept() === 'on its way', 'a second send waits until the backup shows the first');
+    b.blind = false;
+    const s = await next();
+    b.mine(); await t.tick();
+    const second = bodies().slice(first.length);
+    check(!s.error && b.account(otherHex).balance === COIN && new Set(second).size === 1, 'shown at the backup, the second send goes once to its own payee');
+    finish('first send after the move', 1, first);
+  }
+  {
+    const { t, a, b, bodies, finish } = await pools();
+    await send(t); a.mine(); await t.tick();
+    check(kept() === 'in block 4', 'the primary shows the send in its block before the move');
+    a.down = 502; await minutes(t, 11);
+    check(b.asked.includes('/api/account') && b.height < a.height && bodies(b).length === 0 &&
+      kept() === 'in block 4', 'the backup below the block leaves the line in its block');
+    finish('backup below the block');
+  }
+  {
+    const { t, a, b, requests, finish } = await pools();
+    await send(t); a.down = -1; b.account(t.me).balance = 0n; await t.tick();
+    const at = (pool) => {
+      const offered = requests.find((r) => r.pool === pool && r.body !== undefined);
+      return JSON.stringify(JSON.parse(offered?.saved || '[]')[0]?.at || []);
+    };
+    check(at(a).includes(PRIMARY) && at(b).includes(PRIMARY) && at(b).includes(BACKUP), 'each pool is recorded before its POST');
+    const raw = a.posts[0]?.raw;
+    a.waiting.clear(); a.account(t.me).balance = 0n; a.down = 0; b.down = 504;
+    fire(t, 'pagehide'); tabs = [];
+    const u = await tab(true); await u.call('wallet.unlock', { password: PW }); await settle();
+    await minutes(u, 12);
+    check(kept() === 'on its way', 'reopened at the primary, the saved line still waits for the backup it was offered to');
+    a.account(t.me).balance = 100n * COIN;
+    if (raw) a.offer(raw);
+    a.mine(); await u.tick();
+    check(kept() === 'in block 4', 'the saved send can still land after reopening');
+    finish('reopened during an outage');
   }
 } finally {
   rmSync(stage, { recursive: true, force: true });
