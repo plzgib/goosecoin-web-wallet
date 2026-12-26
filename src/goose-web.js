@@ -70,8 +70,8 @@ function kdf(password, salt, m, t, p) {
   return new Promise((resolve, reject) => {
     const w = new Worker(new URL('./kdf-worker.js', import.meta.url), { type: 'module' });
     const pw = new TextEncoder().encode(password);
-    // at the limit the worker is ended: an answer that still comes after that is not used, and its key is wiped
-    const limit = setTimeout(() => { w.terminate(); w.onmessage = (e) => W.wipe(e.data.key); reject(fail(TOO_LONG)); }, t * PASS_MS);
+    // at the limit the worker is ended, and the browser delivers nothing from it after that
+    const limit = setTimeout(() => { w.terminate(); reject(fail(TOO_LONG)); }, t * PASS_MS);
     w.onmessage = (e) => { clearTimeout(limit); w.terminate(); e.data.key ? resolve(e.data.key) : reject(fail(NO_MEMORY)); };
     w.onerror = () => { clearTimeout(limit); w.terminate(); reject(fail('the browser could not start the key worker')); };
     w.postMessage({ pw, salt, m, t, p }, [pw.buffer]);
