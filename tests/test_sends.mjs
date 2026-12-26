@@ -289,5 +289,76 @@ const asks = async (fn) => { const from = asked.length; await fn(); return asked
   check((await quote('1')).maybe_paid === null, 'asked once');
 }
 
+// ---- unlocking with a silent, late, failing, out-of-memory or working key worker
+{
+  const oldWorker = Worker, oldTimeout = setTimeout, oldClear = clearTimeout;
+  const name = `goose-web/${NET.net}/keyfile`, saved = kept.get(name);
+  const limits = new Set();
+  let worker;
+  put('Worker', class {
+    postMessage({ pw, salt, m, t, p }) {
+      worker = this;
+      this.reply = (works) => this.onmessage({ data: works ? { key: argon2id(pw, salt, { m, t, p, dkLen: 32 }) } : {} });
+    }
+    terminate() { this.ended = true; }
+  });
+  put('setTimeout', (fn, ms) => {
+    if (ms < 60000) return oldTimeout(fn, ms);
+    const timer = { fn, ms };
+    limits.add(timer);
+    return timer;
+  });
+  put('clearTimeout', (timer) => { if (!limits.delete(timer)) oldClear(timer); });
+  const nextTurn = () => new Promise((done) => realTimeout(done, 0));
+  const state = async () => (await G.call('app.info')).wallet;
+  const reply = (works) => { worker?.reply(works); return nextTurn(); };
+  const tooLong = /took too long/;
+  const unlock = async () => {
+    let result;
+    worker = undefined;
+    G.call('wallet.unlock', { password: PASSWORD }).then(() => { result = ''; }, (e) => { result = e.message; });
+    await nextTurn();
+    return () => result;
+  };
+  const expire = async () => {
+    for (const timer of limits) { limits.delete(timer); timer.fn(); }
+    await nextTurn();
+  };
+  try {
+    await G.call('wallet.lock');
+    const silent = await unlock();
+    check([...limits][0]?.ms === 180000 && silent() === undefined && worker && !worker.ended && await state() === 'locked',
+      'a silent worker is still running before its three-pass limit of 180000 ms');
+    await expire();
+    check(tooLong.test(silent()) && worker?.ended && await state() === 'locked' && kept.get(name) === saved,
+      'at the limit the worker ends, the page explains the timeout and the locked key file is unchanged');
+    const retry = await unlock();
+    await reply(true);
+    check(tooLong.test(silent()) && retry() === '' && await state() === 'open', 'a working retry opens the wallet after the timeout');
+
+    await G.call('wallet.lock');
+    const late = await unlock();
+    await expire();
+    await reply(true);   // deliver a valid key even though the worker was ended
+    check(worker && tooLong.test(late()) && await state() === 'locked', 'a valid key delivered after the limit leaves the wallet locked');
+
+    const broken = await unlock(), [timer] = limits;
+    worker?.onerror({});
+    await nextTurn();
+    check(timer?.ms === 180000 && limits.size === 0 && worker?.ended && /could not start the key worker/.test(broken()) && await state() === 'locked',
+      'a worker error says it could not start and cleans up');
+
+    for (const works of [false, true]) {
+      const result = await unlock(), [timer] = limits;
+      await reply(works);
+      check(timer?.ms === 180000 && limits.size === 0 && worker?.ended &&
+        (works ? result() === '' && await state() === 'open' : /64 MiB/.test(result()) && await state() === 'locked'),
+        works ? 'a working worker opens the wallet and cleans up' : 'a memory failure says 64 MiB and cleans up');
+    }
+  } finally {
+    put('Worker', oldWorker); put('setTimeout', oldTimeout); put('clearTimeout', oldClear);
+  }
+}
+
 console.log(`web wallet sends: ${ok} checks passed, ${bad} failed`);
 process.exit(bad ? 1 : 0);
