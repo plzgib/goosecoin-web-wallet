@@ -9,7 +9,7 @@
 import * as W from './wallet-core.js';
 import * as R from './reads.js';
 import NET from './net.js';
-import { COIN, FETCH_MS, NONCE_BELIEVABLE, fail, ask, get, dec, status, account, inUse, show, vaultHeld, vesting, explorer, explorerRead } from './node.js';
+import { COIN, FETCH_MS, NONCE_BELIEVABLE, fail, ask, get, dec, status, account, inUse, hold, show, vaultHeld, vesting, explorer, explorerRead } from './node.js';
 
 const LOCK_MINUTES = 15;
 const ON_ITS_WAY_MAX = 16, RESEND_MS = 60000, GIVE_UP_MS = 10 * 60000, KEEP_ITEMS = 200, HISTORY_BLOCKS = 30;
@@ -110,11 +110,16 @@ function newPassword(a, k = 'password', what = 'password') {
   return pw;
 }
 
-// ------------------------------------------------------------------ sends to NET.node
+// ------------------------------------------------------------------ the pool a send goes to
+// One pool for a whole piece of work (a send, or a look), wherever the page's other reads move meanwhile: `at`, and its status.
+async function held() {
+  const at = NET.backup ? await hold() : NET.node;
+  return { at, st: await status(at) };
+}
 // The page does not read the answer to POST /api/tx (a node from before 1.0.6 has no CORS on it): it is sent as a simple
 // request, and where it went is asked afterwards (GET /api/tx). The send's id is known before it goes out.
-async function postTx(txHex) {
-  await fetch(NET.node + '/api/tx', {
+async function postTx(txHex, at) {
+  await fetch(at + '/api/tx', {
     method: 'POST', mode: 'no-cors', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(FETCH_MS),
     headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ tx: txHex }),
   });
@@ -158,9 +163,9 @@ function saveSends(list) {
 // Wallet k's sends that a node may not have in its balance and number yet: on their way, or landed less than 2,880 blocks
 // down (a node that fell back behind such a block still gives the number the send used, and the balance from before it).
 // Another wallet's do not count: this browser may have had one before. Lines from before `from` was kept do not say whose
-// they are: of those, only the ones on their way count.
-const openSends = (k, list) => list.filter((x) => (x.from ? x.from === k.address && !x.status.startsWith('refused') : x.status === 'on its way')
-  && (x.height == null || tipSeen - x.height < 2880));
+// they are: of those, only the ones on their way count. `st`: the status of the pool that is asked, as two can differ in height.
+const openSends = (k, list, st) => list.filter((x) => (x.from ? x.from === k.address && !x.status.startsWith('refused') : x.status === 'on its way')
+  && (x.height == null || (NET.backup ? st.height : tipSeen) - x.height < 2880));
 // What open sends still take from a balance. `nonce` is the account's, read with that balance: a send with a lower number is
 // paid for in it already. A line without `from` counts only when its signed bytes (a type byte, then the sender) are k's.
 const unpaid = (k, open, nonce) => open.reduce((sum, x) => (BigInt(x.nonce) >= nonce
@@ -185,17 +190,17 @@ async function tick() {
   if (ticking) return;
   ticking = true;
   try {
-    let st;
-    try { st = await status(); } catch { return; }
+    let at, st;
+    try { ({ at, st } = await held()); } catch { return; }
     if (tipSeen !== st.height) { tipSeen = st.height; emit('block', { height: st.height, time: st.time }); }
     if (!keys) return;
     const k = keys;
     try {
-      const b = await balanceOf(k, st);
+      const b = await balanceOf(k, st, at);
       const sig = JSON.stringify(b);
       if (keys === k && sig !== balSeen) { balSeen = sig; emit('balance', b); }
     } catch { /* the next tick */ }
-    if (navigator.locks) await exclusive(() => track(k, st));
+    if (navigator.locks) await exclusive(() => track(k, st, at));
   } catch (e) {
     console.error(e);
   } finally {
@@ -206,14 +211,21 @@ const refuse = (x, code, st) => {
   x.status = `refused (${code})`; x.height = null; x.refusedAt = st.height; x.ask = true; delete x.raw;
   emit('refused', { id: x.id, code });
 };
-// whether the node has a send, waiting or in a block
-const shows = (id) => get('/api/tx?id=' + id).then((o) => ['waiting', 'mined'].includes(o.status), () => false);
+// whether the pool `at` has a send, waiting or in a block; null when it does not say
+const shows = (id, at) => get('/api/tx?id=' + id, at).then((o) => ['waiting', 'mined'].includes(o.status) || (o.status === 'unknown' ? false : null), () => null);
+// With two pools a line keeps `at`, the pools its bytes were given to, saved before they go there (one without it: NET.node).
+// Of those, the ones this page has, and `more`.
+const given = (x, more) => [NET.node, NET.backup].filter((p) => p === more || (x && (Array.isArray(x.at) ? x.at.includes(p) : p === NET.node)));
 // Where each send is, by its id (GET /api/tx). Asked at every look: a send on its way, one in the newest 10 blocks, and one
 // refused less than 120 blocks ago. Asked every half hour: a send in a block until a look finds it 2,880 blocks down, where no
 // reorganisation takes it back (its bytes go then, so `raw` says that look is still to come), and a refused one always, in
 // case it is in a block after all.
-async function track(k, st) {
+// All of it at one pool, `at`, with its status `st`. A send this pool does not show and was never given is offered to it at
+// once, the same bytes. Refused as not taken is a send only when the other pool that may have it (NET.node, or one it was
+// given to) does not show it either: while that one gives no answer, is on another chain or is catching up, it stays on its way.
+async function track(k, st, at) {
   const list = sends(), now = Date.now();
+  let up;   // the other pool's status, asked once a look at most
   for (const x of list) {
     if (x.height > st.height) continue;   // a node that has not reached a send's block cannot take it back
     const deep = x.height == null ? 0 : st.height - x.height;
@@ -221,12 +233,12 @@ async function track(k, st) {
       || ((deep < 2880 || x.raw) && now - (x.checked || 0) > 1800000);
     if (!due) continue;
     let o;
-    try { o = await get('/api/tx?id=' + x.id); } catch { continue; }
+    try { o = await get('/api/tx?id=' + x.id, at); } catch { continue; }
     x.checked = now;
     if (o.status === 'mined') {
       let h;
       try { h = Number(dec(o.height, 'height')); } catch { continue; }
-      if (h > st.height) continue;   // no block above the node's own tip is believed
+      if (h > st.height) { if (NET.backup) x.shown = now; continue; }   // no block above the node's own tip is believed
       if (x.status !== `in block ${h}`) { x.status = `in block ${h}`; x.height = h; if (own(k, x)) emit('landed', { id: x.id, height: h }); }
       if (st.height - h >= 2880) delete x.raw;
       continue;
@@ -236,15 +248,25 @@ async function track(k, st) {
       if (x.status !== 'on its way') { x.status = 'on its way'; x.height = null; }
       continue;
     }
+    if (NET.backup && o.status !== 'unknown') continue;   // no word on the send
     if (x.status.startsWith('refused')) continue;   // still in no block
     if (x.status !== 'on its way') { x.status = 'on its way'; x.height = null; x.shown = now; }   // its block left the best chain
     if (!own(k, x)) continue;   // another wallet's: left as it is until that wallet is open
+    const first = NET.backup && !given(x).includes(at);
     if (numberLanded(list, x)) refuse(x, 'nonce_used_elsewhere', st);
-    else if (x.raw && now - (x.offered || 0) > RESEND_MS) {
+    else if (x.raw && (first || now - (x.offered || 0) > RESEND_MS)) {
       x.offered = now;
-      postTx(x.raw).catch(() => {});
+      if (first) { x.at = given(x, at); x.shown = now; saveSends(list); }   // its ten minutes start again
+      postTx(x.raw, at).catch(() => {});
     } else if (st.ready && now - (x.shown || x.time * 1000) > GIVE_UP_MS) {
       // offered under a minute ago (after a closed page too), and for ten minutes a node that is up to date has not shown it
+      const other = NET.backup && given(x, NET.node).find((p) => p !== at);
+      if (other) {
+        up ??= await status(other).catch(() => ({}));
+        const there = up.raw ? await shows(x.id, other) : null;
+        if (there) x.shown = now;
+        if (there !== false || !up.ready) continue;
+      }
       refuse(x, 'not_taken', st);
     }
   }
@@ -253,7 +275,7 @@ async function track(k, st) {
 setInterval(tick, 15000);
 
 async function balanceOf(k, st, at) {
-  const open = openSends(k, sends());   // before the node is asked: one that lands meanwhile is in the one or the other
+  const open = openSends(k, sends(), st);   // before the node is asked: one that lands meanwhile is in the one or the other
   const a = await account(k.addr, at);
   const owed = unpaid(k, open, a.nonce);
   return {
@@ -331,11 +353,11 @@ async function quote(a) {
     : typeof a.fee === 'string' ? amount(a.fee) : (() => { throw fail('fee is text, like "0.01"'); })();
   const total = amt + fee;
   if (total > 2n ** 64n - 1n) throw fail('too large');
-  const list = sends(), open = openSends(k, list);
-  await status();   // the node is on this wallet's chain
+  const list = sends(), { at, st } = await held();   // the node is on this wallet's chain
+  const open = openSends(k, list, st);
   // enough or not is the rules' own sum, made here on the balance the node reports, less what open sends still take
   // (a node's own quote looks at the balance alone)
-  const acc = await account(k.addr);
+  const acc = await account(k.addr, at);
   const code = amt < 1n ? 'E_TX_AMOUNT' : fee < MIN_FEE ? 'E_TX_FEE' : unpaid(k, open, acc.nonce) + total > acc.balance ? 'E_TX_FUNDS' : null;
   return {
     view: {
@@ -343,7 +365,7 @@ async function quote(a) {
       fee_high: fee > MIN_FEE * FEE_HIGH_TIMES, reserved: c.reserved, reserved_warning: c.reserved_warning,
       maybe_paid: refusedMayLand(k, list, nextNonce(open, acc.nonce), c.address) ? MAYBE_PAID : null,
     },
-    to: c.bytes, amt, fee, total,
+    to: c.bytes, amt, fee, total, at,
   };
 }
 
@@ -352,22 +374,26 @@ async function send(a) {
   busy = Date.now();
   try {
     const k = need();
-    const { view, to, amt, fee, total } = await quote(a);
+    const { view, to, amt, fee, total, at } = await quote(a);
     if (!view.enough) throw fail(view.why || 'this send would be refused');
     if (view.fee_high && a.fee_high_ok !== true) throw fail('the fee is over 100 times the smallest fee: confirm it to send');
     if (view.reserved && a.reserved_ok !== true) throw fail(`${view.reserved_warning} Confirm it to send.`);
     return await exclusive(async () => {
-      const acc = await account(still(k).addr);
+      const st = NET.backup && await status(at);   // the quote's pool still answers, on this chain: the send stays with it
+      const acc = await account(still(k).addr, at);
       if (acc.nonce > BigInt(NONCE_BELIEVABLE)) throw fail("the node's answer for this wallet is not believable: send nothing through it");
-      const list = sends();
-      const mine = openSends(k, list).filter((x) => BigInt(x.nonce) >= acc.nonce);
+      const list = sends(), open = openSends(k, list, st);
+      const mine = open.filter((x) => BigInt(x.nonce) >= acc.nonce);
       // again, now that no other tab can send: one may have since the quote
       const owed = unpaid(k, mine, acc.nonce);
       if (owed + total > acc.balance) throw fail(WHY.E_TX_FUNDS);
       // the node's yes or no to a send is not read here (postTx): a send goes out only behind sends the node shows now,
-      // never behind one it may have refused or lost
+      // never behind one it may have refused or lost. With two pools that is also one whose number this pool counts as used,
+      // and one seen in a block whose number it does not: the other pool may have shown them
       for (const x of mine) if (x.status.startsWith('in block')) x.checked = 0;   // its block may have left the chain: the next look asks
-      if ((await Promise.all(mine.filter((x) => x.status === 'on its way').map((x) => shows(x.id)))).includes(false)) {
+      const before = NET.backup ? open.filter((x) => x.status === 'on its way' || mine.includes(x)) : mine.filter((x) => x.status === 'on its way');
+      if (!(await Promise.all(before.map((x) => shows(x.id, at)))).every(Boolean)) {
+        if (NET.backup) throw fail('an earlier send has not shown up at the pool in use yet: wait until it does, then send this one (this can take 10 minutes, or longer while a pool does not answer)');
         throw fail('an earlier send has not shown up at the node yet: wait until it does (at most 10 minutes), then send this one');
       }
       if (mine.length >= ON_ITS_WAY_MAX) throw fail(`${ON_ITS_WAY_MAX} sends are on their way: wait for one to land`);
@@ -378,17 +404,22 @@ async function send(a) {
       // written down BEFORE it goes out, so a lost answer never leads to the same GOOSE sent twice
       const item = { id: txid, from: k.address, raw: tx, nonce: nonce.toString(), amount: amt.toString(), fee: fee.toString(), other: view.to,
         time: Math.floor(Date.now() / 1000), status: 'on its way', height: null, offered: Date.now() };
-      // a refused send made again with the same number has the same id: it takes the old line's place
+      // a refused send made again with the same number has the same id: it takes the old line's place, and keeps its pools
+      if (NET.backup) item.at = given(list.find((x) => x.id === txid), at);
       const all = [...list.filter((x) => x.id !== txid), item];
       saveSends(all);
-      try { await postTx(tx); } catch { /* asked below */ }
+      try { await postTx(tx, at); } catch { /* asked below */ }
       let shown;
       for (const ms of [800, 1600, 3200]) {
         await new Promise((r) => setTimeout(r, ms));
-        if (shown = await shows(txid)) break;
+        if (shown = await shows(txid, at)) break;
       }
-      const warnings = shown ? [] : ['The node has not shown this send yet. It is saved and offered again every minute for ten '
-        + 'minutes; do not send it again. If the node never shows it, it is marked refused and the GOOSE stays in your wallet.'];
+      const warnings = shown ? [] : [NET.backup
+        ? 'The pool has not shown this send yet. It is saved and offered again every minute; do not send it again. It is marked '
+          + 'refused, and the GOOSE stays in your wallet, only when no pool that may have it has shown it for ten minutes. That '
+          + 'takes longer while one of them does not answer.'
+        : 'The node has not shown this send yet. It is saved and offered again every minute for ten '
+          + 'minutes; do not send it again. If the node never shows it, it is marked refused and the GOOSE stays in your wallet.'];
       return { ...view, id: txid, status: 'on its way', warnings };
     });
   } finally {
