@@ -138,6 +138,128 @@ function pass(from, to) {
 }
 
 try {
+  // The screen reads pool health after looking for the chain.
+  const health = async (t) => (await t.call('pool.health')).warning;
+  const look = async (t, ms = 0) => {
+    now += ms;
+    const chain = await t.call('chain.status');
+    await health(t);
+    await settle();
+    return chain;
+  };
+  for (const dual of [false, true]) {
+    const t = await start(dual ? new FakeNode(NET, CHAIN) : null);
+    const where = dual ? 'both pools' : 'one pool';
+    outage = (url) => new URL(url).origin === BACKUP ? 504 : dual ? -1 : 503;
+    await look(t);
+    check(await health(t) === null, `${where}: the first miss does not warn`);
+    await look(t, 59000);
+    check(await health(t) === null, `${where}: no warning at 59 seconds`);
+    await look(t, 1000);
+    check(await health(t) === 'light', `${where}: a warning at 60 seconds of misses`);
+    if (dual) {
+      outage = (url) => new URL(url).origin === PRIMARY ? -1 : 0;
+      check((await look(t, 15000)).source === BACKUP && await health(t) === null,
+        'an answer at the backup clears the warning and moves the page');
+      for (let i = 0; i < 5; i++) await look(t, 15000);
+      check(await health(t) === null, 'no warning while the backup answers');
+    } else {
+      outage = () => 0;
+      await look(t, 15000);
+      check(await health(t) === null, 'a reply clears the warning');
+    }
+  }
+  {
+    const t = await start(new FakeNode(NET, CHAIN)), fetch = globalThis.fetch;
+    outage = () => 502;
+    await look(t); await look(t, MIN);
+    check(await health(t) === 'light', 'both pools silent before a refusal');
+    globalThis.fetch = async (url, options) => new URL(url).origin === BACKUP
+      ? new Response('{"error":"not_ready"}', { status: 429 }) : fetch(url, options);
+    try {
+      await look(t);
+      check(await health(t) === null, 'a named refusal at the backup clears the warning');
+    } finally { globalThis.fetch = fetch; }
+    await look(t); await look(t, 45000); await look(t, MIN + 1);
+    check(await health(t) === null, 'a gap over a minute starts the wait again');
+    await look(t, 59000); await look(t, 1000);
+    check(await health(t) === 'light', 'the warning returns after a full minute of new misses');
+    await look(t, -1000);
+    check(await health(t) === null, 'setting the clock back starts the wait again');
+    await look(t, MIN);
+    await t.call('wallet.lock');
+    check(await health(t) === null, 'a locked wallet has no warning');
+    await t.call('wallet.unlock', { password: PW });
+    check(await health(t) === null, 'an unlock does not bring back the old warning');
+  }
+  for (const lock of [false, true]) {
+    const t = await start(), fetch = globalThis.fetch;
+    outage = () => 503;
+    await look(t);
+    now += MIN;
+    await t.call('chain.status');
+    let finish;
+    globalThis.fetch = () => new Promise((resolve) => { finish = resolve; });
+    try { await health(t); } finally { globalThis.fetch = fetch; }
+    outage = () => 0;
+    if (lock) {
+      await t.call('wallet.lock');
+      await t.call('wallet.unlock', { password: PW });
+      await settle();
+    } else await look(t);
+    finish(new Response(null, { status: 503 }));
+    outage = () => 503;
+    await settle();
+    await look(t, MIN);
+    check(await health(t) === null, lock ? 'a late check cannot seed misses after unlock'
+      : 'a chain reply discards a late miss from a check already running');
+  }
+  // The pool hangs right after a look. The screen looks every 15 s and reads health when a look ends. `late` is how
+  // late a timeout fires; when a look and a check end in one moment, `lookFirst` says which ends first.
+  for (const dual of [false, true]) for (const [how, lookFirst, late] of [['check first', false, () => 0],
+    ['look first', true, () => 0], ['uneven timers', false, (ms) => ms < 45000 ? 8 : 4]]) {
+    const t = await start(dual ? new FakeNode(NET, CHAIN) : null);
+    const fetch = globalThis.fetch, timeout = AbortSignal.timeout, alarms = new Map();
+    const startAt = now, drain = () => new Promise((r) => setImmediate(r));
+    let warnedAt = null, asked = 0, next = 15000;
+    const read = async () => { if (await health(t) === 'light') warnedAt ??= now - startAt; };
+    await look(t);
+    AbortSignal.timeout = (ms) => {
+      const timer = new AbortController();
+      alarms.set(timer, now + ms + late(now - startAt));
+      return timer.signal;
+    };
+    globalThis.fetch = (url, { signal }) => {
+      asked++;
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    };
+    try {
+      while (warnedAt === null && now - startAt < 180000) {
+        const [timer, at] = [...alarms].sort((a, b) => a[1] - b[1])[0] || [null, Infinity];
+        if (startAt + next < at || (lookFirst && startAt + next === at)) {
+          now = startAt + next;
+          next += 15000;
+          t.call('chain.status').then(read, read);
+        } else {
+          now = at;
+          alarms.delete(timer);
+          timer.abort();
+        }
+        await drain();
+      }
+      const what = `${dual ? 'two hanging pools' : 'a hanging pool'}, ${how}`;
+      check(warnedAt !== null && warnedAt <= 120000, `${what}: warns within two minutes (${warnedAt} ms)`);
+      const before = asked;
+      check(await health(t) === 'light' && await health(t) === 'light', `${what}: the warning stays while the next check runs`);
+      check(asked - before <= (dual ? 2 : 1), `${what}: one check at a time`);
+    } finally {
+      for (const timer of alarms.keys()) timer.abort();
+      await drain();
+      globalThis.fetch = fetch;
+      AbortSignal.timeout = timeout;
+    }
+  }
+
   // ---------------------------------------------------------------- sends
   { // the account's number is used and the node does not show the send (its lookup is behind its accounts): the send
     // landed. It is never called refused on that, so nobody is told to send it again.
