@@ -35,6 +35,7 @@ const WHY = {
 };
 const DESKTOP = 'This runs in the desktop wallet. The web wallet holds and sends GOOSE only.';
 const NO_MEMORY = 'this device did not give the browser the 64 MiB of memory the key file needs: close other tabs and apps, then try again';
+const TOO_LONG = 'making or opening the key file took too long, so it was stopped and nothing was changed: keep this page on the screen, close other tabs and apps, then try again';
 // the wallet never runs inside another page (a frame could cover its buttons with others)
 if (window.top !== window.self) throw new Error('the web wallet does not run inside another page');
 const chainId = W.unhex(NET.chainId, 32);
@@ -59,14 +60,20 @@ const LOCKED = () => fail('the wallet is locked', 'locked');
 const NONE = () => fail('there is no wallet yet', 'no_wallet');
 
 // ------------------------------------------------------------------ Argon2id off the page's thread (kdf-worker.js)
+// A phone can stop the worker without a word, so each Argon2 pass gets 60 s: 180 s for the 3 passes both wallets write.
+// A PC takes about half a second for them, and up to 22 s with no JavaScript compiler at all, as a phone has it in its
+// strict security mode: that leaves a slow phone about 8 times as long.
+const PASS_MS = 60000;
 function kdf(password, salt, m, t, p) {
   // both wallets write 64 MiB: more is never asked of a browser
   if (m > W.M_KIB) throw fail('this key file asks for more than 64 MiB of memory: open it in the desktop wallet');
   return new Promise((resolve, reject) => {
     const w = new Worker(new URL('./kdf-worker.js', import.meta.url), { type: 'module' });
     const pw = new TextEncoder().encode(password);
-    w.onmessage = (e) => { w.terminate(); e.data.key ? resolve(e.data.key) : reject(fail(NO_MEMORY)); };
-    w.onerror = () => { w.terminate(); reject(fail('the browser could not start the key worker')); };
+    // at the limit the worker is ended: an answer that still comes after that is not used, and its key is wiped
+    const limit = setTimeout(() => { w.terminate(); w.onmessage = (e) => W.wipe(e.data.key); reject(fail(TOO_LONG)); }, t * PASS_MS);
+    w.onmessage = (e) => { clearTimeout(limit); w.terminate(); e.data.key ? resolve(e.data.key) : reject(fail(NO_MEMORY)); };
+    w.onerror = () => { clearTimeout(limit); w.terminate(); reject(fail('the browser could not start the key worker')); };
     w.postMessage({ pw, salt, m, t, p }, [pw.buffer]);
   });
 }
