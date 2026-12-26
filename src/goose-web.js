@@ -485,8 +485,9 @@ async function create(a, wordsBytes) {
   if (keyfile()) throw fail('this browser has a wallet already');
   const pw = newPassword(a);
   const pp = secret(a, 'passphrase', 'passphrase');
-  if (pp !== null) { try { W.passphraseOk(pp); } catch (e) { throw fail(e.message); } }
   const fresh = !wordsBytes;
+  // only a new wallet's passphrase needs its 10 characters: an older, shorter one must still bring its wallet back
+  if (pp !== null) { try { (fresh ? W.newPassphraseOk : W.passphraseOk)(pp); } catch (e) { throw fail(e.message); } }
   const w = wordsBytes || W.random(32);
   const k = W.keysFromWords(w, pp);
   W.wipe(w);
