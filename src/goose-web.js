@@ -485,11 +485,12 @@ async function create(a, wordsBytes) {
   if (keyfile()) throw fail('this browser has a wallet already');
   const pw = newPassword(a);
   const pp = secret(a, 'passphrase', 'passphrase');
-  if (pp !== null) { try { W.passphraseOk(pp); } catch (e) { throw fail(e.message); } }
   const fresh = !wordsBytes;
+  // only a new wallet's passphrase needs its 10 characters: an older, shorter one must still bring its wallet back
+  if (pp !== null) { try { (fresh ? W.newPassphraseOk : W.passphraseOk)(pp); } catch (e) { throw fail(e.message); } }
   const w = wordsBytes || W.random(32);
-  const k = W.keysFromWords(w, pp);
-  W.wipe(w);
+  let k;
+  try { k = W.keysFromWords(w, pp); } finally { W.wipe(w); }
   try {
     const text = await sealChecked(k, pw);
     if (keyfile()) throw fail('this browser has a wallet already');
@@ -510,12 +511,14 @@ async function recover(a) {
   if (!h0) throw NONE();
   const h = W.readHead(h0);
   const w = words(a);
-  const pw = newPassword(a);
-  const pp = secret(a, 'passphrase', 'passphrase');
-  if (pp === null && h.passphrase) throw fail('this wallet has a passphrase: type it with the words');
-  if (pp !== null && !h.passphrase) throw fail('this wallet has no passphrase: leave it empty');
-  const k = W.keysFromWords(w, pp);
-  W.wipe(w);
+  let pw, k;
+  try {
+    pw = newPassword(a);
+    const pp = secret(a, 'passphrase', 'passphrase');
+    if (pp === null && h.passphrase) throw fail('this wallet has a passphrase: type it with the words');
+    if (pp !== null && !h.passphrase) throw fail('this wallet has no passphrase: leave it empty');
+    k = W.keysFromWords(w, pp);
+  } finally { W.wipe(w); }   // the words' bytes, on every way out
   if (k.address !== h.addr) {
     W.wipeKeys(k);
     throw fail(h.passphrase ? 'these words and this passphrase open a different wallet, not the one in this browser: nothing changed'
@@ -595,7 +598,11 @@ const COMMANDS = {
   'app.touch': () => { used(); return {}; },
   'app.quit': () => { lock(); return {}; },
   'wallet.create': (a) => create(a, null),
-  'wallet.restore': async (a) => { const v = await create(a, words(a)); delete v.words; return v; },
+  // the words' bytes are wiped on every way out: create wipes them once the key is made, and may refuse before that
+  'wallet.restore': async (a) => {
+    const w = words(a);
+    try { const v = await create(a, w); delete v.words; return v; } finally { W.wipe(w); }
+  },
   'wallet.unlock': async (a) => {
     const text = keyfile();
     if (!text) throw NONE();

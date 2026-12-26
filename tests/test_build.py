@@ -50,6 +50,9 @@ def main():
 
     build.faucet_page(build.FAUCET)   # the address this repository holds now
     bare, linked = page(None), page(SITE)
+    version = re.search(r'^version\s*=\s*"([^"]+)"', build.CARGO.read_text(), re.M).group(1)
+    release = (build.WEB / "RELEASE").read_text().strip()
+    check(bare[1]["version"] == (version if release == "0" else f"{version}-{release}"), "net.js version follows the pinned wallet and RELEASE")
     check(bare[1]["faucet"] is None, "no address: null in the page")
     check(linked[1]["faucet"] == SITE, "the address reaches the page")
     check(linked[0] == bare[0] and "faucet.example" not in linked[0], "index.html and its policy are the same with an address")
