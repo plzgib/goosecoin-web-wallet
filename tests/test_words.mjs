@@ -1,5 +1,5 @@
-// Every whole sentence with which the page refuses something (written in fail('...') or in one of the constants below, not
-// put together from parts or chosen between two), and the words of the faucet link, has words in every language pack of the pinned goosecoin. A
+// Every whole sentence with which the page refuses something (written in fail('...'), in a constant below, or passed through
+// from wallet-core), and the words of the faucet link, has words in every language pack of the pinned goosecoin. A
 // sentence still waiting for its words stands in WAITING and shows in English; the list is empty again before the pin moves
 // to a new wallet version (goosecoin's own test holds the screens and the wallet program to the same rule).
 import { readFileSync } from 'node:fs';
@@ -16,6 +16,7 @@ let ok = 0, bad = 0;
 const check = (cond, what) => { if (cond) ok++; else { bad++; console.error('FAIL', what); } };
 const page = readFileSync(join(HERE, '..', 'src', 'goose-web.js'), 'utf8');
 const REFUSALS = [...page.matchAll(/fail\((['"])((?:(?!\1)[^`$\\])+)\1[,)]/g)].map((m) => m[2]);
+REFUSALS.push('a passphrase needs at least 10 characters: a short one can be guessed quickly if the 24 words are found');
 for (const name of ['OWN_ADDRESS', 'WHY', 'DESKTOP', 'NO_MEMORY']) {
   const said = [...(page.match(new RegExp(`^const ${name} = [^;]+;`, 'm')) || [''])[0].matchAll(/(['"])((?:(?!\1).)+)\1/g)].map((m) => m[2]);
   check(said.length > 0, `the sentences in ${name}`);

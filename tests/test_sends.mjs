@@ -439,5 +439,58 @@ const asks = async (fn) => { const from = asked.length; await fn(); return asked
   }
 }
 
+// ---- a minimum for new wallets, with the same address throughout an old short-passphrase wallet's life
+{
+  const KEYFILE = `goose-web/${NET.net}/keyfile`;
+  const reset = async () => { await G.call('wallet.lock'); kept.delete(KEYFILE); };
+  const info = () => G.call('app.info');
+  const call = (name, args) => G.call(name, args).catch((e) => ({ error: e.message }));
+  const words = 'abandon '.repeat(23) + 'art', password = PASSWORD;
+  const short = 'a passphrase needs at least 10 characters: a short one can be guessed quickly if the 24 words are found';
+  const empty = 'an empty passphrase is no passphrase: type one, or choose none';
+
+  await reset();
+  for (const passphrase of ['123456789', '\u{1f600}'.repeat(9)]) {
+    const result = await call('wallet.create', { password, passphrase });
+    const length = `${[...passphrase].length} characters in ${passphrase.length} code units`;
+    check(result.error === short, `create refuses ${length} (got: ${result.error ?? 'a wallet'})`);
+    check(!kept.has(KEYFILE), `create with ${length} leaves no key file`);
+    check((await info()).wallet === 'none', `create with ${length} leaves no wallet`);
+    await reset();
+  }
+  for (const name of ['wallet.create', 'wallet.restore']) {
+    const result = await call(name, { password, words, passphrase: '' });
+    check(result.error === empty && !kept.has(KEYFILE) && (await info()).wallet === 'none', `${name} refuses an empty passphrase`);
+    await reset();
+  }
+
+  const made = await G.call('wallet.create', { password, passphrase: '1234567890' });
+  check(made.words.split(' ').length === 24 && (await info()).passphrase === true, 'ten characters: 24 words and a passphrase set');
+  await reset();
+  const plain = await G.call('wallet.create', { password }), plainInfo = await info();
+  check(plain.words.split(' ').length === 24 && plainInfo.wallet === 'open' && plainInfo.passphrase === false, 'create without a passphrase');
+  await reset();
+
+  const address = 'goose1p2nj75fwsyp43m5p4ptrkmecdpzd8p8rg76tppa5jxxd0vnrqtfs2cfm6f';   // 1.0.7
+  const passphrase = 'short', restored = await call('wallet.restore', { password, words, passphrase });
+  check(restored.address === address && (await info()).passphrase === true, `restore with a short passphrase keeps the 1.0.7 address (got: ${restored.error ?? restored.address})`);
+  if (restored.address === address) {
+    await G.call('wallet.lock');
+    check((await info()).wallet === 'locked' && (await G.call('wallet.unlock', { password })).address === address, 'lock and unlock keep the restored address');
+
+    const new_password = 'a long password 2';
+    await G.call('wallet.password', { password, new_password });
+    await G.call('wallet.lock');
+    check((await G.call('wallet.unlock', { password: new_password })).address === address, 'unlock with the changed password keeps the address');
+
+    await G.call('wallet.lock');
+    check((await G.call('wallet.recover', { password, words, passphrase })).address === address, 'recover with the short passphrase keeps the address');
+    const text = kept.get(KEYFILE);
+    await reset();
+    check((await G.call('wallet.import', { password, text })).address === address && (await info()).passphrase === true, 'import the sealed copy at the same address with its passphrase set');
+  }
+  await reset();
+}
+
 console.log(`web wallet sends: ${ok} checks passed, ${bad} failed`);
 process.exit(bad ? 1 : 0);
