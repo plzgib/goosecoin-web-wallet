@@ -323,13 +323,13 @@ try {
     const was = kept(), q = await t.call('wallet.quote', { to, amount: '1' });
     node.account(t.me).balance = 100n * COIN;
     if (how !== 'stays refused') { for (const [id, x] of lost) node.waiting.set(id, x); if (how === 'mined') node.mine(); await minutes(t, 1); }
-    const s = await send(t), again = await send(t);
+    // Back, or a late timer: a newer quote does not change what the open review showed
+    const asked = await t.call('wallet.quote', { to, amount: '1' }), s = await send(t), again = await send(t);
     if (how === 'stays refused') { check(!s.error, `a refused send that stays refused stops nothing (${s.error || 'sent'})`); continue; }
     check(was === 'refused (not_taken)' && q.maybe_paid === null && /may have arrived/.test(s.error || '') && /may have arrived/.test(again.error || ''),
       `a refused send that is back (${how}) stops the one being confirmed (${was}, ${q.maybe_paid}, ${s.error || 'sent'})`);
-    await t.call('wallet.quote', { to, amount: '1' });
-    const sure = await send(t);
-    check(!sure.error, `asked for anew, it goes out (${sure.error || 'sent'})`);
+    const sure = await t.call('wallet.send', { to, amount: '1', again_ok: true }), after = await t.call('wallet.quote', { to, amount: '1' });
+    check(typeof asked.maybe_paid === 'string' && !sure.error && after.maybe_paid === null, `the new review asks, a yes sends it, and it is asked once (${sure.error || 'sent'}, ${after.maybe_paid})`);
   }
   { // refused, then another send takes its number and is in no block yet: the refused one can still land in its place, so
     // the person is asked before a third send, which would land beside it
@@ -454,8 +454,8 @@ try {
     check(node.waiting.size === 1 && kept().endsWith('on its way'), `the first look brings it to the node (${node.waiting.size} waiting, ${kept()})`);
   }
   { // a send the node never got is refused after ten minutes. Its bytes reach a block later after all. A send made
-    // again before the wallet has seen that would be a second payment: the person is asked first. Once the wallet has
-    // seen the send in its block there is nothing to ask.
+    // again would be a second payment: the person is asked first, also once the wallet has seen the send in its block, as
+    // that can be while the new one is being confirmed.
     const t = await start();
     const lost = [];
     dropped = (url, o) => posts(o) && lost.push(JSON.parse(o.body).tx) > 0;
@@ -470,9 +470,10 @@ try {
     check(/may have arrived/.test(again.error || '') && got() === 1n, `nothing is signed unasked while a refused send may be what used its number (${again.error || 'sent'}; paid ${got()})`);
     await t.tick();
     check((await statuses(t))[0] === 'in block 4' && t.events.some((e) => e.ev === 'landed'), `the refused send shows as landed (${await statuses(t)})`);
-    const next = await send(t, '2');
+    const next = await send(t, '2'), sure = await t.call('wallet.send', { to, amount: '2', again_ok: true }), then = await send(t, '3');
     node.mine();
-    check(!next.error && node.posts.at(-1).nonce === 1n && got() === 3n, `after that the next send goes unasked, with the next number (${next.error || node.posts.at(-1).nonce})`);
+    check(/may have arrived/.test(next.error || '') && !sure.error && !then.error && node.posts.at(-1).nonce === 2n && got() === 6n,
+      `asked once more after that, then the next sends go unasked, with the next numbers (${next.error || 'sent unasked'}; ${sure.error || then.error || node.posts.at(-1).nonce})`);
   }
   { // the same, but the wallet was away while 200 blocks went by, and the node's lookup is wrong when it comes back: one
     // wrong answer does not end the looking
@@ -820,6 +821,16 @@ try {
         check(!next.error && await t.wallet() === 'open', `${name}, ${how}: the next try works (${next.error || 'open'})`);
       }
     }
+  }
+  { // brought back by the Back button, the page starts anew, so nothing typed before is still there
+    const t = await start();
+    let reloads = 0;
+    globalThis.location = { reload: () => { reloads++; } };
+    fire(t, 'pageshow', { persisted: false });
+    const first = reloads;
+    fire(t, 'pageshow', { persisted: true });
+    delete globalThis.location;
+    check(first === 0 && reloads === 1, `a page that comes back is loaded again (${first}, ${reloads})`);
   }
   { // window.goose cannot be replaced, and neither can its functions
     const t = await start(), G = t.window.goose, call = G.call;

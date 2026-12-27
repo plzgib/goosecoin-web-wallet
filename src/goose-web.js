@@ -81,11 +81,12 @@ const open = (text, password) => W.openKeyfileWith(kdf, text, password);
 // a new key file takes the old one's place only once it has opened again (as the desktop's seal_checked). The seal
 // binds its salt and Argon2 settings, so opening it needs the very key that sealed it: that key is used, not made twice
 async function sealChecked(keys, password) {
-  let key;
+  let key, text, back;
   const once = async (...a) => (key ??= await kdf(...a)).slice();
-  const text = await W.sealKeyfileWith(once, keys, NET.net, password);
-  let back;
-  try { back = (await W.openKeyfileWith(once, text, password)).keys; } finally { W.wipe(key); }
+  try {
+    text = await W.sealKeyfileWith(once, keys, NET.net, password);
+    back = (await W.openKeyfileWith(once, text, password)).keys;
+  } finally { if (key) W.wipe(key); }
   const same = back.address === keys.address && back.words.length === keys.words.length && back.words.every((b, i) => b === keys.words[i]);
   W.wipeKeys(back);
   if (!same) throw fail('the new key file did not open again: nothing changed');
@@ -148,6 +149,8 @@ const used = () => { idle(); lastUse = Date.now(); };
 setInterval(idle, 10000);
 // leaving the page drops the key at once, also when the browser keeps the page for the Back button
 addEventListener('pagehide', () => { away++; lock('left'); });
+// brought back by that button, it starts anew: nothing typed before is still there
+addEventListener('pageshow', (ev) => { if (ev.persisted) location.reload(); });
 // another tab locked the wallet, changed the key file or cleared everything (a null key): this tab locks too
 addEventListener('storage', (ev) => { if ([KEY('keyfile'), KEY('lock'), null].includes(ev.key)) { away++; lock('elsewhere'); } });
 
@@ -157,11 +160,10 @@ addEventListener('storage', (ev) => { if ([KEY('keyfile'), KEY('lock'), null].in
 // without Web Locks leaves the list as it is and sends nothing.
 const sends = () => store.list('sends').filter((x) => x && /^[0-9a-f]{64}$/.test(x.id) && typeof x.status === 'string'
   && /^\d{1,20}$/.test(x.nonce) && /^\d{1,20}$/.test(x.amount) && /^\d{1,20}$/.test(x.fee));
-// the newest KEEP_ITEMS lines, and every send still on its way, or refused with a question to ask (`ask`), however old
+// the newest KEEP_ITEMS lines, and every send still on its way, or with a question to ask (`ask`), however old
 function saveSends(list) {
   let extra = list.length - KEEP_ITEMS;
-  store.set('sends', JSON.stringify(list.filter((x) => !(extra > 0 && x.status !== 'on its way'
-    && !(x.ask && x.status.startsWith('refused')) && extra--))));
+  store.set('sends', JSON.stringify(list.filter((x) => !(extra > 0 && x.status !== 'on its way' && !x.ask && extra--))));
 }
 // Wallet k's sends that a node may not have in its balance and number yet: on their way, or landed less than 2,880 blocks
 // down (a node that fell back behind such a block still gives the number the send used, and the balance from before it).
@@ -181,9 +183,9 @@ const own = (k, x) => !x.from || x.from === k.address;
 // true when another send of x's wallet with x's number is in a block: while it is, x can never land
 const numberLanded = (list, x) => list.some((y) => y.from === x.from && y.nonce === x.nonce && y.status.startsWith('in block'));
 // A send of k's to `to` was refused, and a new one with the number `next` could be mined beside it, as their numbers differ:
-// the node's word is all there is for the refusal. `ask`: no send to `to` was made past its number since.
-const refusedMayLand = (k, list, next, to) => list.some((x) => own(k, x) && x.ask && x.other === to && x.status.startsWith('refused')
-  && BigInt(x.nonce) !== next);
+// the node's word is all there is for the refusal. `ask`: no send to `to` was made past its number since. A refused send that
+// is back, on its way or in a block, counts too: it can be back while the next one is being confirmed.
+const refusedMayLand = (k, list, next, to) => list.some((x) => own(k, x) && x.ask && x.other === to && BigInt(x.nonce) !== next);
 const MAYBE_PAID = 'The node refused an earlier send, but it may have arrived after all, or may still arrive. '
   + 'Check with the person you paid, or on another node, before you send again.';
 const exclusive = (fn) => (navigator.locks ? navigator.locks.request(`goose-web/${NET.net}/sends`, fn)
@@ -357,9 +359,7 @@ function messageVerify(a) {
 }
 
 // ------------------------------------------------------------------ the commands
-// `review`: the address of the last quote a screen asked for, and the refused sends to it at that moment
-let review = { to: null, refused: [] };
-async function quote(a, shown) {
+async function quote(a) {
   const k = need();
   const c = checkAddress(str(a, 'to'));
   if (c.own) throw fail(OWN_ADDRESS);
@@ -368,9 +368,7 @@ async function quote(a, shown) {
     : typeof a.fee === 'string' ? amount(a.fee) : (() => { throw fail('fee is text, like "0.01"'); })();
   const total = amt + fee;
   if (total > 2n ** 64n - 1n) throw fail('too large');
-  const list = sends();
-  if (shown) review = { to: c.address, refused: list.filter((x) => own(k, x) && x.other === c.address && x.status.startsWith('refused')).map((x) => x.id) };
-  const { at, st } = await held();   // the node is on this wallet's chain
+  const list = sends(), { at, st } = await held();   // the node is on this wallet's chain
   const open = openSends(k, list, st);
   // enough or not is the rules' own sum, made here on the balance the node reports, less what open sends still take
   // (a node's own quote looks at the balance alone)
@@ -420,9 +418,7 @@ async function send(a) {
       }
       if (mine.length >= ON_ITS_WAY_MAX) throw fail(`${ON_ITS_WAY_MAX} sends are on their way: wait for one to land`);
       const nonce = nextNonce(mine, acc.nonce);
-      // a send that was refused when the person was asked, and is not any more, was no part of what they confirmed
-      const back = review.to === view.to && list.some((x) => review.refused.includes(x.id) && !x.status.startsWith('refused'));
-      if (back || (refusedMayLand(k, list, nonce, view.to) && a.again_ok !== true)) throw fail(`${MAYBE_PAID} Go back to confirm it.`);
+      if (refusedMayLand(k, list, nonce, view.to) && a.again_ok !== true) throw fail(`${MAYBE_PAID} Go back to confirm it.`);
       for (const x of list) if (own(k, x) && x.other === view.to && BigInt(x.nonce) < nonce) delete x.ask;
       const { txid, tx } = W.buildSend(net, still(k), to, amt, fee, nonce);
       // written down BEFORE it goes out, so a lost answer never leads to the same GOOSE sent twice
@@ -661,7 +657,7 @@ const COMMANDS = {
   'wallet.password': changePassword,
   'wallet.balance': async () => { const k = need(), { at, st } = await held(); return balanceOf(k, st, at); },
   'wallet.check_address': (a) => { const { bytes, ...v } = checkAddress(str(a, 'to')); return v; },
-  'wallet.quote': async (a) => (await quote(a, true)).view,
+  'wallet.quote': async (a) => (await quote(a)).view,
   'wallet.send': send,
   'wallet.activity': activity,
   'contacts.list': () => ({ contacts: contacts() }),
