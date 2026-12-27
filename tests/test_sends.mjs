@@ -3,6 +3,9 @@
 //
 //   sh tests/run.sh
 import { register } from 'node:module';
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { argon2id } from '@noble/hashes/argon2.js';
 import * as W from './.page/wallet-core.js';
 
@@ -357,6 +360,82 @@ const asks = async (fn) => { const from = asked.length; await fn(); return asked
     }
   } finally {
     put('Worker', oldWorker); put('setTimeout', oldTimeout); put('clearTimeout', oldClear);
+  }
+}
+
+// ---- the page's reads follow the pool in use, with a fresh page and node reader for the two-pool net
+{
+  const main = { address: NET.node, height: 120, balance: '5000000000', chain: NET.chainId, science: 404 };
+  const spare = { address: 'http://backup.test', height: 125, balance: '6000000000', chain: NET.chainId, science: 200 };
+  const other = '22'.repeat(32), requests = new Map(), oldFetch = fetch, oldWindow = window;
+  const status = '/api/status', account = '/api/account', science = '/pool/science';
+  const dir = pathToFileURL(mkdtempSync(fileURLToPath(new URL('./.page/pools-', import.meta.url))) + sep);
+  try {
+    for (const f of ['goose-web.js', 'node.js', 'wallet-core.js', 'core.js', 'message.js', 'reads.js'])
+      cpSync(new URL(`./.page/${f}`, import.meta.url), new URL(f, dir));
+    writeFileSync(new URL('net.js', dir), `export default ${JSON.stringify({ ...NET, backup: spare.address })};\n`);
+    register(module(`export const resolve = (s, c, next) => (s === './net.js' && c.parentURL.startsWith(${JSON.stringify(dir.href)})
+      ? { url: new URL(s, c.parentURL).href, shortCircuit: true } : next(s, c));`));
+
+    await new Promise((r) => realTimeout(r, 0));   // the old page's last unlock can still be looking at its node
+    put('fetch', async (url) => {
+      const { origin, pathname: path } = new URL(url);
+      if (!requests.has(origin)) requests.set(origin, []);
+      requests.get(origin).push(path);
+      const pool = [main, spare].find((p) => p.address === origin);
+      if (!pool || pool.down) throw new TypeError('no answer');
+      if (path === status) return pool.gateway ? new Response('{"error":"unavailable"}', { status: pool.gateway })
+        : Response.json({ height: String(pool.height), chain_id: pool.chain });
+      if (path === account) return Response.json({ balance: pool.balance, nonce: '0' });
+      if (path === science) return pool.science === 404 ? new Response(null, { status: 404 }) : Response.json({ ready: false });
+      throw new Error(`the test's pool has no ${path}`);
+    });
+    const page = {};
+    page.top = page.self = page;
+    put('window', page);
+    await import(new URL('goose-web.js', dir).href);
+    await window.goose.call('wallet.unlock', { password: PASSWORD });
+    await new Promise((r) => realTimeout(r, 0));   // finish the startup and unlock looks before counting requests
+    const call = (name) => page.goose.call(name).catch((e) => ({ error: e.message }));
+    const reads = async (pool) => {
+      const st = await call('chain.status'), b = await call('wallet.balance');
+      return st.height === pool.height && st.source === pool.address && b.balance_base === pool.balance && b.height === pool.height;
+    };
+
+    const followed = [];
+    for (const code of [502, 503, 504]) {
+      requests.clear(); main.gateway = code;
+      if (await reads(spare) && requests.get(main.address)?.includes(status)) followed.push(code);
+      main.gateway = 0; spare.down = true;
+      await call('chain.status');   // return to the main pool so the next error is actually seen
+      spare.down = false;
+    }
+    check(followed.join() === '502,503,504', `gateway errors move status and balance to the backup (got: ${followed})`);
+
+    requests.clear(); main.chain = other;
+    const mainOnlyStatus = () => requests.get(main.address)?.every((p) => p === status);
+    check(await reads(spare) && mainOnlyStatus(), 'a main pool on another chain is only asked for status');
+    const backupPage = await call('pool.science');
+    check(backupPage.ready === false && !backupPage.missing && requests.get(spare.address)?.includes(science) && mainOnlyStatus(),
+      'after the move, the science page comes from the backup');
+
+    requests.clear(); main.chain = NET.chainId; spare.down = true;
+    const back = await reads(main), mainPage = await call('pool.science');
+    check(back && mainPage.missing === true && requests.get(main.address)?.includes(science), 'all three reads follow the main pool back');
+
+    requests.clear(); main.chain = spare.chain = other; spare.down = false;
+    const refused = await call('chain.status');
+    const bothAsked = [main, spare].every((p) => requests.get(p.address)?.includes(status));
+    spare.chain = NET.chainId;
+    check(bothAsked && /another chain/.test(refused.error || '') && await reads(spare), 'two wrong chains give a reason, then reads recover');
+
+    requests.clear(); main.gateway = 502;
+    const error = await G.call('chain.status').catch((e) => e.message);
+    check(error === 'the node refused: unavailable' && requests.size === 1 && requests.get(main.address)?.join() === status,
+      'without a backup, a 502 gives the usual refusal and asks only the main pool');
+  } finally {
+    put('window', oldWindow); put('fetch', oldFetch);
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 

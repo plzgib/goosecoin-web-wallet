@@ -11,7 +11,7 @@ goosecoin/ is the coin's own repository at one fixed commit (a git submodule: gi
 there come the desktop wallet's screens (node/crates/goose-wallet-app/ui, without dev/), the shared browser code (web/src)
 and the vendored JavaScript (checked against its VENDOR.json first). This adds the browser window.goose (src/) and an
 index.html with the strict Content-Security-Policy of vercel.json: scripts only from the page's own site (plus the hash of its import map),
-connections only to the one node. Python 3 only; no npm, no network.
+connections only to the node and optional --backup. Python 3 only; no npm, no network.
 """
 import argparse
 import base64
@@ -107,6 +107,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--net", choices=sorted(NETS), default="main")
     ap.add_argument("--node", help="the node the page talks to (default: the goose pool's, for main)")
+    ap.add_argument("--backup", help="a second node the page can read and offer saved sends to")
     ap.add_argument("--chain-id", help="the rehearsal's CHAIN_ID, when it has its own first block time")
     ap.add_argument("--genesis-time", type=int, help="that first block time (with --chain-id)")
     ap.add_argument("--out", default=str(WEB / "dist"))
@@ -121,6 +122,9 @@ def main():
             die("--genesis-time is a UNIX time in seconds")
         chain_id, genesis_time = a.chain_id, a.genesis_time
     node = node_origin(a.node or default_node or die(f"--node is needed for {a.net}"))
+    backup = node_origin(a.backup) if a.backup is not None else None
+    if backup == node:
+        die("--backup must differ from --node")
     faucet = faucet_page(FAUCET) if a.net == "main" else None   # test GOOSE has no faucet
     version = re.search(r'^version\s*=\s*"([^"]+)"', CARGO.read_text(), re.M).group(1)
     count = (WEB / "RELEASE").read_text().strip()   # this page's own releases on that wallet version: 1.0.6, then 1.0.6-1, 1.0.6-2
@@ -131,13 +135,17 @@ def main():
     importmap = json.dumps(json.loads((SHARED / "vendor" / "importmap.json").read_text()), separators=(",", ":"))
     digest = base64.b64encode(hashlib.sha256(importmap.encode()).digest()).decode()
     # The policy is written once, in vercel.json, as the host sends it. The page's own tag is the same policy for
-    # this build's node, without frame-ancestors (only a header can set that).
+    # this build's nodes, without frame-ancestors (only a header can set that).
     main_node = NETS["main"][2]
     header = next(h["value"] for h in json.loads((WEB / "vercel.json").read_text())["headers"][0]["headers"] if h["key"] == "Content-Security-Policy")
     rules = {d.split()[0]: d.split()[1:] for d in header.split("; ")}
     if f"'sha256-{digest}'" not in rules.get("script-src", ()) or main_node not in rules.get("connect-src", ()):
         die(f"vercel.json's Content-Security-Policy needs script-src 'self' 'sha256-{digest}' and connect-src {main_node}")
-    csp = "; ".join(d for d in header.replace(main_node, node).split("; ") if not d.startswith("frame-ancestors"))
+    if node == main_node and backup and backup not in rules["connect-src"]:
+        die(f"vercel.json's Content-Security-Policy needs {backup} in connect-src")
+    connect = f"connect-src {node}" + (f" {backup}" if backup else "")
+    csp = "; ".join(connect if d.split()[0] == "connect-src" else d
+                    for d in header.split("; ") if not d.startswith("frame-ancestors"))
 
     final = Path(a.out).resolve()
     if any(final == p or final in p.parents for p in (ROOT, WEB, UI, Path.cwd().resolve())):
@@ -171,8 +179,8 @@ def main():
                 shutil.copyfile(SHARED / "src" / name, out / name)
                 todo.append(name)
     (out / "net.js").write_bytes((
-        "// Written by web/build.py: the one network and node this page is for, and the faucet's page (null: none).\n"
-        f"export default {json.dumps({'net': net, 'chainId': chain_id, 'node': node, 'minFee': str(MIN_FEE), 'genesisTime': genesis_time, 'version': version, 'faucet': faucet})};\n"
+        "// Written by web/build.py: the network, node, backup node and faucet (null: none).\n"
+        f"export default {json.dumps({'net': net, 'chainId': chain_id, 'node': node, 'backup': backup, 'minFee': str(MIN_FEE), 'genesisTime': genesis_time, 'version': version, 'faucet': faucet})};\n"
     ).encode())
 
     page = (UI / "index.html").read_text("utf-8")
