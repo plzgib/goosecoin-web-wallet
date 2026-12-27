@@ -138,6 +138,128 @@ function pass(from, to) {
 }
 
 try {
+  // The screen reads pool health after looking for the chain.
+  const health = async (t) => (await t.call('pool.health')).warning;
+  const look = async (t, ms = 0) => {
+    now += ms;
+    const chain = await t.call('chain.status');
+    await health(t);
+    await settle();
+    return chain;
+  };
+  for (const dual of [false, true]) {
+    const t = await start(dual ? new FakeNode(NET, CHAIN) : null);
+    const where = dual ? 'both pools' : 'one pool';
+    outage = (url) => new URL(url).origin === BACKUP ? 504 : dual ? -1 : 503;
+    await look(t);
+    check(await health(t) === null, `${where}: the first miss does not warn`);
+    await look(t, 59000);
+    check(await health(t) === null, `${where}: no warning at 59 seconds`);
+    await look(t, 1000);
+    check(await health(t) === 'light', `${where}: a warning at 60 seconds of misses`);
+    if (dual) {
+      outage = (url) => new URL(url).origin === PRIMARY ? -1 : 0;
+      check((await look(t, 15000)).source === BACKUP && await health(t) === null,
+        'an answer at the backup clears the warning and moves the page');
+      for (let i = 0; i < 5; i++) await look(t, 15000);
+      check(await health(t) === null, 'no warning while the backup answers');
+    } else {
+      outage = () => 0;
+      await look(t, 15000);
+      check(await health(t) === null, 'a reply clears the warning');
+    }
+  }
+  {
+    const t = await start(new FakeNode(NET, CHAIN)), fetch = globalThis.fetch;
+    outage = () => 502;
+    await look(t); await look(t, MIN);
+    check(await health(t) === 'light', 'both pools silent before a refusal');
+    globalThis.fetch = async (url, options) => new URL(url).origin === BACKUP
+      ? new Response('{"error":"not_ready"}', { status: 429 }) : fetch(url, options);
+    try {
+      await look(t);
+      check(await health(t) === null, 'a named refusal at the backup clears the warning');
+    } finally { globalThis.fetch = fetch; }
+    await look(t); await look(t, 45000); await look(t, MIN + 1);
+    check(await health(t) === null, 'a gap over a minute starts the wait again');
+    await look(t, 59000); await look(t, 1000);
+    check(await health(t) === 'light', 'the warning returns after a full minute of new misses');
+    await look(t, -1000);
+    check(await health(t) === null, 'setting the clock back starts the wait again');
+    await look(t, MIN);
+    await t.call('wallet.lock');
+    check(await health(t) === null, 'a locked wallet has no warning');
+    await t.call('wallet.unlock', { password: PW });
+    check(await health(t) === null, 'an unlock does not bring back the old warning');
+  }
+  for (const lock of [false, true]) {
+    const t = await start(), fetch = globalThis.fetch;
+    outage = () => 503;
+    await look(t);
+    now += MIN;
+    await t.call('chain.status');
+    let finish;
+    globalThis.fetch = () => new Promise((resolve) => { finish = resolve; });
+    try { await health(t); } finally { globalThis.fetch = fetch; }
+    outage = () => 0;
+    if (lock) {
+      await t.call('wallet.lock');
+      await t.call('wallet.unlock', { password: PW });
+      await settle();
+    } else await look(t);
+    finish(new Response(null, { status: 503 }));
+    outage = () => 503;
+    await settle();
+    await look(t, MIN);
+    check(await health(t) === null, lock ? 'a late check cannot seed misses after unlock'
+      : 'a chain reply discards a late miss from a check already running');
+  }
+  // The pool hangs right after a look. The screen looks every 15 s and reads health when a look ends. `late` is how
+  // late a timeout fires; when a look and a check end in one moment, `lookFirst` says which ends first.
+  for (const dual of [false, true]) for (const [how, lookFirst, late] of [['check first', false, () => 0],
+    ['look first', true, () => 0], ['uneven timers', false, (ms) => ms < 45000 ? 8 : 4]]) {
+    const t = await start(dual ? new FakeNode(NET, CHAIN) : null);
+    const fetch = globalThis.fetch, timeout = AbortSignal.timeout, alarms = new Map();
+    const startAt = now, drain = () => new Promise((r) => setImmediate(r));
+    let warnedAt = null, asked = 0, next = 15000;
+    const read = async () => { if (await health(t) === 'light') warnedAt ??= now - startAt; };
+    await look(t);
+    AbortSignal.timeout = (ms) => {
+      const timer = new AbortController();
+      alarms.set(timer, now + ms + late(now - startAt));
+      return timer.signal;
+    };
+    globalThis.fetch = (url, { signal }) => {
+      asked++;
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    };
+    try {
+      while (warnedAt === null && now - startAt < 180000) {
+        const [timer, at] = [...alarms].sort((a, b) => a[1] - b[1])[0] || [null, Infinity];
+        if (startAt + next < at || (lookFirst && startAt + next === at)) {
+          now = startAt + next;
+          next += 15000;
+          t.call('chain.status').then(read, read);
+        } else {
+          now = at;
+          alarms.delete(timer);
+          timer.abort();
+        }
+        await drain();
+      }
+      const what = `${dual ? 'two hanging pools' : 'a hanging pool'}, ${how}`;
+      check(warnedAt !== null && warnedAt <= 120000, `${what}: warns within two minutes (${warnedAt} ms)`);
+      const before = asked;
+      check(await health(t) === 'light' && await health(t) === 'light', `${what}: the warning stays while the next check runs`);
+      check(asked - before <= (dual ? 2 : 1), `${what}: one check at a time`);
+    } finally {
+      for (const timer of alarms.keys()) timer.abort();
+      await drain();
+      globalThis.fetch = fetch;
+      AbortSignal.timeout = timeout;
+    }
+  }
+
   // ---------------------------------------------------------------- sends
   { // the account's number is used and the node does not show the send (its lookup is behind its accounts): the send
     // landed. It is never called refused on that, so nobody is told to send it again.
@@ -189,6 +311,25 @@ try {
     check(nine === 'on its way' && kept() === 'refused (not_taken)', `a number used elsewhere: refused after ten minutes, not on its way for ever (${nine}, ${kept()})`);
     const asked = await send(t), s = await t.call('wallet.send', { to, amount: '1', again_ok: true });
     check(/may have arrived/.test(asked.error || '') && !s.error && node.posts.at(-1).nonce === 5n, `the next send asks, then takes the account's number (${asked.error || 'sent unasked'}; ${s.error || node.posts.at(-1).nonce})`);
+  }
+  for (const how of ['mined', 'waiting', 'stays refused']) { // the review showed nothing to ask, as the refused send's number was free. Then that
+    // send is back while the review is open: what the person confirmed is not a second send
+    const t = await start();
+    await send(t, '50');
+    const lost = [...node.waiting];
+    node.waiting.clear();
+    node.account(t.me).balance = 10n * COIN;
+    await minutes(t, 12);
+    const was = kept(), q = await t.call('wallet.quote', { to, amount: '1' });
+    node.account(t.me).balance = 100n * COIN;
+    if (how !== 'stays refused') { for (const [id, x] of lost) node.waiting.set(id, x); if (how === 'mined') node.mine(); await minutes(t, 1); }
+    // Back, or a late timer: a newer quote does not change what the open review showed
+    const asked = await t.call('wallet.quote', { to, amount: '1' }), s = await send(t), again = await send(t);
+    if (how === 'stays refused') { check(!s.error, `a refused send that stays refused stops nothing (${s.error || 'sent'})`); continue; }
+    check(was === 'refused (not_taken)' && q.maybe_paid === null && /may have arrived/.test(s.error || '') && /may have arrived/.test(again.error || ''),
+      `a refused send that is back (${how}) stops the one being confirmed (${was}, ${q.maybe_paid}, ${s.error || 'sent'})`);
+    const sure = await t.call('wallet.send', { to, amount: '1', again_ok: true }), after = await t.call('wallet.quote', { to, amount: '1' });
+    check(typeof asked.maybe_paid === 'string' && !sure.error && after.maybe_paid === null, `the new review asks, a yes sends it, and it is asked once (${sure.error || 'sent'}, ${after.maybe_paid})`);
   }
   { // refused, then another send takes its number and is in no block yet: the refused one can still land in its place, so
     // the person is asked before a third send, which would land beside it
@@ -313,8 +454,8 @@ try {
     check(node.waiting.size === 1 && kept().endsWith('on its way'), `the first look brings it to the node (${node.waiting.size} waiting, ${kept()})`);
   }
   { // a send the node never got is refused after ten minutes. Its bytes reach a block later after all. A send made
-    // again before the wallet has seen that would be a second payment: the person is asked first. Once the wallet has
-    // seen the send in its block there is nothing to ask.
+    // again would be a second payment: the person is asked first, also once the wallet has seen the send in its block, as
+    // that can be while the new one is being confirmed.
     const t = await start();
     const lost = [];
     dropped = (url, o) => posts(o) && lost.push(JSON.parse(o.body).tx) > 0;
@@ -329,9 +470,10 @@ try {
     check(/may have arrived/.test(again.error || '') && got() === 1n, `nothing is signed unasked while a refused send may be what used its number (${again.error || 'sent'}; paid ${got()})`);
     await t.tick();
     check((await statuses(t))[0] === 'in block 4' && t.events.some((e) => e.ev === 'landed'), `the refused send shows as landed (${await statuses(t)})`);
-    const next = await send(t, '2');
+    const next = await send(t, '2'), sure = await t.call('wallet.send', { to, amount: '2', again_ok: true }), then = await send(t, '3');
     node.mine();
-    check(!next.error && node.posts.at(-1).nonce === 1n && got() === 3n, `after that the next send goes unasked, with the next number (${next.error || node.posts.at(-1).nonce})`);
+    check(/may have arrived/.test(next.error || '') && !sure.error && !then.error && node.posts.at(-1).nonce === 2n && got() === 6n,
+      `asked once more after that, then the next sends go unasked, with the next numbers (${next.error || 'sent unasked'}; ${sure.error || then.error || node.posts.at(-1).nonce})`);
   }
   { // the same, but the wallet was away while 200 blocks went by, and the node's lookup is wrong when it comes back: one
     // wrong answer does not end the looking
@@ -662,6 +804,33 @@ try {
     await u.call('wallet.unlock', { password: PW });
     fire(u, 'pagehide');
     check(await u.wallet() === 'locked' && u.events.filter((e) => e.ev === 'locked').length === 2, 'leaving the page locks the wallet');
+  }
+  { // the page is left, or another tab locks, while a key file is made or opened: the wallet does not open, and nothing is kept
+    const w = await start(), file = data.get(KEY('keyfile')), words = (await w.call('wallet.words', { password: PW })).words;
+    const text = Array.isArray(words) ? words.join(' ') : words;
+    for (const [name, args, has] of [['unlock', { password: PW }, true], ['recover', { words: text, password: PW }, true],
+      ['create', { password: PW }, false], ['restore', { words: text, password: PW }, false], ['import', { text: file, password: PW }, false]]) {
+      for (const how of ['left', 'locked elsewhere']) {
+        tabs = []; data = new Map(has ? [[KEY('keyfile'), file]] : []);
+        const t = await tab();
+        whileArgon = () => { whileArgon = () => {}; fire(t, ...(how === 'left' ? ['pagehide'] : ['storage', { key: KEY('lock') }])); };
+        const r = await t.call('wallet.' + name, args), after = data.get(KEY('keyfile')), state = await t.wallet();
+        whileArgon = () => {};
+        check(r.error && state === (has ? 'locked' : 'none') && after === (has ? file : undefined), `${name}, ${how} meanwhile: not opened, nothing changed (${r.error || 'done'}, ${state})`);
+        const next = await t.call('wallet.' + name, args);
+        check(!next.error && await t.wallet() === 'open', `${name}, ${how}: the next try works (${next.error || 'open'})`);
+      }
+    }
+  }
+  { // brought back by the Back button, the page starts anew, so nothing typed before is still there
+    const t = await start();
+    let reloads = 0;
+    globalThis.location = { reload: () => { reloads++; } };
+    fire(t, 'pageshow', { persisted: false });
+    const first = reloads;
+    fire(t, 'pageshow', { persisted: true });
+    delete globalThis.location;
+    check(first === 0 && reloads === 1, `a page that comes back is loaded again (${first}, ${reloads})`);
   }
   { // window.goose cannot be replaced, and neither can its functions
     const t = await start(), G = t.window.goose, call = G.call;

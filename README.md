@@ -96,7 +96,7 @@ node's yes or no to a send (a node from before 1.0.6 gives no CORS on its answer
 - the next send takes the lowest number that no open send of this wallet holds (open: on its way, or in a block less
   than 2,880 blocks down), so the number of a refused send is the first to be used again, and of two sends with one
   number only one can land. A new send to the same address with another number than a refused one could land beside
-  it, so the person is asked first, until a send to that address past that number was made;
+  it, so the person is asked first, also when that one is back, until a send to that address past that number was made;
 - a node that has not reached a send's block does not take the send out of it, and a block above the node's own tip is
   not believed;
 - a send in a block is looked at until it is seen 2,880 blocks down, also when the wallet was away longer than that.

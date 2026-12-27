@@ -11,6 +11,21 @@
 .web .plink[href="#mine"], .web a[href="#science"], .web a[href="#mine"], .web #pSci .ps, .web #pSci .pm,
 .web #pStrip .sc.me, .web #pSciStrip .sc.sci, .web #pGpu, .web .card:has(#pTasks) { display: none !important; }
 
+.web #pStrip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.web .poolview #pStrip .sc { border: 0; padding: 4px 8px 6px; }
+.web #pStrip .sc:last-child { grid-column: 1 / -1; }
+@media (max-width: 1060px) {
+  .web #pStrip .sc:nth-child(even of :not(.me)) { border-inline-start: 2px solid var(--line); }
+  .web #pStrip .sc:nth-child(n+3 of :not(.me)) { border-top: 2px solid var(--line); padding-top: 8px; }
+}
+@media (min-width: 1061px) {
+  .web #pStrip { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .web #pStrip .sc:not(:only-child) { grid-column: span 2; }
+  .web #pStrip .sc:nth-child(n+4 of :not(.me)) { grid-column: span 3; border-top: 2px solid var(--line); padding-top: 8px; }
+  .web #pStrip .sc:nth-child(2 of :not(.me)), .web #pStrip .sc:nth-child(3 of :not(.me)),
+  .web #pStrip .sc:nth-child(5 of :not(.me)) { border-inline-start: 2px solid var(--line); }
+}
+
 /* the bar of Mining and Science switches at the foot of every tab, and the bug buttons */
 .web #runbar, .web .bug-rail, .web .bug-fab, .web [data-act="report"] { display: none !important; }
 
@@ -29,6 +44,8 @@
 
 @media (min-width: 761px) { .web .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; } }
 .web .card.st-tiles { grid-template-columns: minmax(0, 1fr) !important; }
+.web .st-tiles .st-link + .st-link { border-inline-start: 0; border-top: 2px solid var(--line); }
+.web :is(#s-err, #s-amt-msg.bad, #s-to-msg.bad)::first-letter { text-transform: uppercase; }
 
 /* the Wallet tab: the link to the faucet's own site, and the line beside it (faucet-link.js) */
 .web .w-faucet { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0; font-size: 13px; color: var(--mute); }

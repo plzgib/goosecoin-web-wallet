@@ -81,11 +81,12 @@ const open = (text, password) => W.openKeyfileWith(kdf, text, password);
 // a new key file takes the old one's place only once it has opened again (as the desktop's seal_checked). The seal
 // binds its salt and Argon2 settings, so opening it needs the very key that sealed it: that key is used, not made twice
 async function sealChecked(keys, password) {
-  let key;
+  let key, text, back;
   const once = async (...a) => (key ??= await kdf(...a)).slice();
-  const text = await W.sealKeyfileWith(once, keys, NET.net, password);
-  const back = (await W.openKeyfileWith(once, text, password)).keys;
-  W.wipe(key);
+  try {
+    text = await W.sealKeyfileWith(once, keys, NET.net, password);
+    back = (await W.openKeyfileWith(once, text, password)).keys;
+  } finally { if (key) W.wipe(key); }
   const same = back.address === keys.address && back.words.length === keys.words.length && back.words.every((b, i) => b === keys.words[i]);
   W.wipeKeys(back);
   if (!same) throw fail('the new key file did not open again: nothing changed');
@@ -135,6 +136,9 @@ const opened = (k, text = keyfile()) => { if (keys) W.wipeKeys(keys); keys = k; 
 function lock(why) { if (!keys) return; W.wipeKeys(keys); keys = null; if (why) emit('locked', { why }); }
 // the open wallet's key, only while the key file it came from is still this browser's: another tab may have put one in its place
 const need = () => { if (keys && keyfile() !== file) lock('elsewhere'); if (!keys) throw (keyfile() ? LOCKED() : NONE()); return keys; };
+// a key made or opened while the page was left, or another tab locked or changed the wallet, is not kept (`away` counts those)
+let away = 0;
+const stayed = (since) => { if (since !== away) throw (keyfile() ? LOCKED() : NONE()); };
 // after every wait: the wallet may have been locked (and its key wiped) meanwhile
 const still = (k) => { if (need() !== k) throw LOCKED(); return k; };
 // the idle lock: by the timer, and before any use counts, so that the first touch on a device that slept through the
@@ -144,9 +148,11 @@ const used = () => { idle(); lastUse = Date.now(); };
 ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((ev) => addEventListener(ev, used, { passive: true, capture: true }));
 setInterval(idle, 10000);
 // leaving the page drops the key at once, also when the browser keeps the page for the Back button
-addEventListener('pagehide', () => lock('left'));
+addEventListener('pagehide', () => { away++; lock('left'); });
+// brought back by that button, it starts anew: nothing typed before is still there
+addEventListener('pageshow', (ev) => { if (ev.persisted) location.reload(); });
 // another tab locked the wallet, changed the key file or cleared everything (a null key): this tab locks too
-addEventListener('storage', (ev) => { if ([KEY('keyfile'), KEY('lock'), null].includes(ev.key)) lock('elsewhere'); });
+addEventListener('storage', (ev) => { if ([KEY('keyfile'), KEY('lock'), null].includes(ev.key)) { away++; lock('elsewhere'); } });
 
 // ------------------------------------------------------------------ sends of this wallet (kept in this browser)
 // Every read-change-write of the list, and every send, runs under one lock that this wallet's tabs share (Web
@@ -154,11 +160,10 @@ addEventListener('storage', (ev) => { if ([KEY('keyfile'), KEY('lock'), null].in
 // without Web Locks leaves the list as it is and sends nothing.
 const sends = () => store.list('sends').filter((x) => x && /^[0-9a-f]{64}$/.test(x.id) && typeof x.status === 'string'
   && /^\d{1,20}$/.test(x.nonce) && /^\d{1,20}$/.test(x.amount) && /^\d{1,20}$/.test(x.fee));
-// the newest KEEP_ITEMS lines, and every send still on its way, or refused with a question to ask (`ask`), however old
+// the newest KEEP_ITEMS lines, and every send still on its way, or with a question to ask (`ask`), however old
 function saveSends(list) {
   let extra = list.length - KEEP_ITEMS;
-  store.set('sends', JSON.stringify(list.filter((x) => !(extra > 0 && x.status !== 'on its way'
-    && !(x.ask && x.status.startsWith('refused')) && extra--))));
+  store.set('sends', JSON.stringify(list.filter((x) => !(extra > 0 && x.status !== 'on its way' && !x.ask && extra--))));
 }
 // Wallet k's sends that a node may not have in its balance and number yet: on their way, or landed less than 2,880 blocks
 // down (a node that fell back behind such a block still gives the number the send used, and the balance from before it).
@@ -178,9 +183,9 @@ const own = (k, x) => !x.from || x.from === k.address;
 // true when another send of x's wallet with x's number is in a block: while it is, x can never land
 const numberLanded = (list, x) => list.some((y) => y.from === x.from && y.nonce === x.nonce && y.status.startsWith('in block'));
 // A send of k's to `to` was refused, and a new one with the number `next` could be mined beside it, as their numbers differ:
-// the node's word is all there is for the refusal. `ask`: no send to `to` was made past its number since.
-const refusedMayLand = (k, list, next, to) => list.some((x) => own(k, x) && x.ask && x.other === to && x.status.startsWith('refused')
-  && BigInt(x.nonce) !== next);
+// the node's word is all there is for the refusal. `ask`: no send to `to` was made past its number since. A refused send that
+// is back, on its way or in a block, counts too: it can be back while the next one is being confirmed.
+const refusedMayLand = (k, list, next, to) => list.some((x) => own(k, x) && x.ask && x.other === to && BigInt(x.nonce) !== next);
 const MAYBE_PAID = 'The node refused an earlier send, but it may have arrived after all, or may still arrive. '
   + 'Check with the person you paid, or on another node, before you send again.';
 const exclusive = (fn) => (navigator.locks ? navigator.locks.request(`goose-web/${NET.net}/sends`, fn)
@@ -489,10 +494,12 @@ async function create(a, wordsBytes) {
   // only a new wallet's passphrase needs its 10 characters: an older, shorter one must still bring its wallet back
   if (pp !== null) { try { (fresh ? W.newPassphraseOk : W.passphraseOk)(pp); } catch (e) { throw fail(e.message); } }
   const w = wordsBytes || W.random(32);
+  const since = away;
   let k;
   try { k = W.keysFromWords(w, pp); } finally { W.wipe(w); }
   try {
     const text = await sealChecked(k, pw);
+    stayed(since);
     if (keyfile()) throw fail('this browser has a wallet already');
     store.set('keyfile', text);
   } catch (e) { W.wipeKeys(k); throw e; }
@@ -524,9 +531,11 @@ async function recover(a) {
     throw fail(h.passphrase ? 'these words and this passphrase open a different wallet, not the one in this browser: nothing changed'
       : 'these words open a different wallet, not the one in this browser: nothing changed');
   }
+  const since = away;
   try {
     const text = await sealChecked(k, pw);
     if (keyfile() !== h0) throw fail('the key file changed meanwhile: nothing changed');
+    stayed(since);
     store.set('keyfile', text);
   } catch (e) { W.wipeKeys(k); throw e; }
   opened(k);
@@ -543,10 +552,12 @@ async function importCopy(a) {
   const pw = secret(a, 'password', 'password');
   if (pw === null) throw fail("type the copy's password");
   if (h.net !== NET.net) throw fail(`this key file is for ${h.net}, and this wallet runs ${NET.net}`);
+  const since = away;
   let k;
   try { k = (await open(text, pw)).keys; } catch (e) { throw fail(e.message); }
   try {
     const clean = await sealChecked(k, pw);
+    stayed(since);
     if (keyfile()) throw fail('this browser has a wallet already');
     store.set('keyfile', clean);
   } catch (e) { W.wipeKeys(k); throw e; }
@@ -586,6 +597,21 @@ function backup() {
 }
 
 const desktop = () => { throw fail(DESKTOP, 'web'); };
+const poolHealth = new WeakMap(), POOL_SILENCE_MS = 60000;
+
+async function checkPoolHealth(health) {
+  const misses = health.misses, at = health.failed;   // a miss is as old as the look that failed
+  health.failed = false;
+  health.checking = at;
+  const replies = await Promise.all([NET.node, NET.backup].filter(Boolean).map((pool) =>
+    ask('/api/status', 'the node', POOL_MAX, pool).catch(() => null)));
+  health.checking = false;
+  if (health.misses !== misses) return;   // a chain answer or a clock reset came in meanwhile
+  if (replies.some((r) => r && !r.cutOff && ![502, 503, 504].includes(r.status))) { health.misses = {}; return; }
+  const gap = at - misses.last;
+  health.misses = { first: gap >= 0 && gap <= POOL_SILENCE_MS ? misses.first : at, last: at };
+}
+
 const COMMANDS = {
   'app.info': () => {
     const h = head();
@@ -606,9 +632,10 @@ const COMMANDS = {
   'wallet.unlock': async (a) => {
     const text = keyfile();
     if (!text) throw NONE();
-    const pw = secret(a, 'password', 'password');
+    const pw = secret(a, 'password', 'password'), since = away;
     let k;
     try { k = (await open(text, pw)).keys; } catch (e) { throw fail(e.message); }
+    try { stayed(since); } catch (e) { W.wipeKeys(k); throw e; }
     opened(k, text);
     return { address: k.address };
   },
@@ -655,8 +682,20 @@ const COMMANDS = {
     if (!o) return { ready: false, missing: true };   // an older pool without the call
     return o.ready === true ? R.poolScience(o) : { ready: false };
   },
+  'pool.health': () => {
+    const health = poolHealth.get(keys);
+    if (!health) return { warning: null };
+    const { first, last } = health.misses, gap = Date.now() - last;
+    const seen = health.failed || health.checking || last;   // the latest failed look, also while its check runs; timers may be ms short
+    if (gap < 0) health.misses = {};
+    if (health.failed && !health.checking) checkPoolHealth(health);
+    return { warning: gap >= 0 && gap <= POOL_SILENCE_MS && seen - first > POOL_SILENCE_MS - 1000 ? 'light' : null };
+  },
   'chain.status': async () => {
-    const { at, st } = await held();
+    let health = poolHealth.get(keys);
+    if (keys && !health) poolHealth.set(keys, health = { misses: {} });
+    const { at, st } = await held().catch((e) => { if (health) health.failed = Date.now(); throw e; });
+    if (health) { health.failed = false; health.misses = {}; }
     return { height: st.height, synced: st.ready, peers: null, source: at, block_seconds: 30, tip_time: st.time };
   },
   // what the desktop does on the PC: steady answers for the screens' status reads, words for anything else
