@@ -312,6 +312,25 @@ try {
     const asked = await send(t), s = await t.call('wallet.send', { to, amount: '1', again_ok: true });
     check(/may have arrived/.test(asked.error || '') && !s.error && node.posts.at(-1).nonce === 5n, `the next send asks, then takes the account's number (${asked.error || 'sent unasked'}; ${s.error || node.posts.at(-1).nonce})`);
   }
+  for (const how of ['mined', 'waiting', 'stays refused']) { // the review showed nothing to ask, as the refused send's number was free. Then that
+    // send is back while the review is open: what the person confirmed is not a second send
+    const t = await start();
+    await send(t, '50');
+    const lost = [...node.waiting];
+    node.waiting.clear();
+    node.account(t.me).balance = 10n * COIN;
+    await minutes(t, 12);
+    const was = kept(), q = await t.call('wallet.quote', { to, amount: '1' });
+    node.account(t.me).balance = 100n * COIN;
+    if (how !== 'stays refused') { for (const [id, x] of lost) node.waiting.set(id, x); if (how === 'mined') node.mine(); await minutes(t, 1); }
+    const s = await send(t), again = await send(t);
+    if (how === 'stays refused') { check(!s.error, `a refused send that stays refused stops nothing (${s.error || 'sent'})`); continue; }
+    check(was === 'refused (not_taken)' && q.maybe_paid === null && /may have arrived/.test(s.error || '') && /may have arrived/.test(again.error || ''),
+      `a refused send that is back (${how}) stops the one being confirmed (${was}, ${q.maybe_paid}, ${s.error || 'sent'})`);
+    await t.call('wallet.quote', { to, amount: '1' });
+    const sure = await send(t);
+    check(!sure.error, `asked for anew, it goes out (${sure.error || 'sent'})`);
+  }
   { // refused, then another send takes its number and is in no block yet: the refused one can still land in its place, so
     // the person is asked before a third send, which would land beside it
     const t = await start();
@@ -784,6 +803,23 @@ try {
     await u.call('wallet.unlock', { password: PW });
     fire(u, 'pagehide');
     check(await u.wallet() === 'locked' && u.events.filter((e) => e.ev === 'locked').length === 2, 'leaving the page locks the wallet');
+  }
+  { // the page is left, or another tab locks, while a key file is made or opened: the wallet does not open, and nothing is kept
+    const w = await start(), file = data.get(KEY('keyfile')), words = (await w.call('wallet.words', { password: PW })).words;
+    const text = Array.isArray(words) ? words.join(' ') : words;
+    for (const [name, args, has] of [['unlock', { password: PW }, true], ['recover', { words: text, password: PW }, true],
+      ['create', { password: PW }, false], ['restore', { words: text, password: PW }, false], ['import', { text: file, password: PW }, false]]) {
+      for (const how of ['left', 'locked elsewhere']) {
+        tabs = []; data = new Map(has ? [[KEY('keyfile'), file]] : []);
+        const t = await tab();
+        whileArgon = () => { whileArgon = () => {}; fire(t, ...(how === 'left' ? ['pagehide'] : ['storage', { key: KEY('lock') }])); };
+        const r = await t.call('wallet.' + name, args), after = data.get(KEY('keyfile')), state = await t.wallet();
+        whileArgon = () => {};
+        check(r.error && state === (has ? 'locked' : 'none') && after === (has ? file : undefined), `${name}, ${how} meanwhile: not opened, nothing changed (${r.error || 'done'}, ${state})`);
+        const next = await t.call('wallet.' + name, args);
+        check(!next.error && await t.wallet() === 'open', `${name}, ${how}: the next try works (${next.error || 'open'})`);
+      }
+    }
   }
   { // window.goose cannot be replaced, and neither can its functions
     const t = await start(), G = t.window.goose, call = G.call;

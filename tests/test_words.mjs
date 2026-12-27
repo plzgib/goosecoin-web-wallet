@@ -9,6 +9,7 @@ import vm from 'node:vm';
 
 const WAITING = [
   'this device did not give the browser the 64 MiB of memory the key file needs: close other tabs and apps, then try again',
+  'making or opening the key file took too long, so it was stopped and nothing was changed: keep this page on the screen, close other tabs and apps, then try again',
   'an earlier send has not shown up at the pool in use yet: wait until it does, then send this one (this can take 10 minutes, or longer while a pool does not answer)',
 ];
 const HERE = dirname(fileURLToPath(import.meta.url)), LANG = join(HERE, '..', 'goosecoin', 'node', 'crates', 'goose-wallet-app', 'ui', 'lang');
@@ -17,7 +18,7 @@ const check = (cond, what) => { if (cond) ok++; else { bad++; console.error('FAI
 const page = readFileSync(join(HERE, '..', 'src', 'goose-web.js'), 'utf8');
 const REFUSALS = [...page.matchAll(/fail\((['"])((?:(?!\1)[^`$\\])+)\1[,)]/g)].map((m) => m[2]);
 REFUSALS.push('a passphrase needs at least 10 characters: a short one can be guessed quickly if the 24 words are found');
-for (const name of ['OWN_ADDRESS', 'WHY', 'DESKTOP', 'NO_MEMORY']) {
+for (const name of ['OWN_ADDRESS', 'WHY', 'DESKTOP', 'NO_MEMORY', 'TOO_LONG']) {
   const said = [...(page.match(new RegExp(`^const ${name} = [^;]+;`, 'm')) || [''])[0].matchAll(/(['"])((?:(?!\1).)+)\1/g)].map((m) => m[2]);
   check(said.length > 0, `the sentences in ${name}`);
   REFUSALS.push(...said);
