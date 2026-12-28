@@ -27,7 +27,7 @@ used as it is and never copied. Its own submodules are not needed here.
 |---|---|
 | `src/goose-web.js` | the browser `window.goose`: the wallet commands of UI-CONTRACT.md |
 | `src/kdf-worker.js` | Argon2id for the key file, off the page's thread |
-| `src/faucet-link.js` | the Wallet tab's link to the faucet's own site (`FAUCET` in `build.py`; none while that is `None`) |
+| `src/faucet-link.js` | adds the Faucet tab linking to the faucet's own site. When `FAUCET` in `build.py` is `None`, the script stays in the page and draws nothing. |
 | `src/web.css` | hides what only the desktop does (mining, science, its own node, updates, reports, quit) |
 | `build.py` | builds the page |
 | `vercel.json` | the headers the host sends with every file |
@@ -136,9 +136,9 @@ announce it as new, however late it is read. Sends of another wallet that used t
 Payouts of the goose pool and the science vault are part of a block, not sends: the balance counts them, and Activity
 has no line for them.
 
-The faucet is another site, not run by the page: with an address in `FAUCET`, the Wallet tab has a plain link to it under Send
-and Receive that opens in a new tab. The address is the same for everyone (https, no query), and neither it nor the referrer
-says anything of the wallet; the page itself never connects to it.
+With an address in `FAUCET`, the Faucet tab sits between Pool and Leaderboard on the bottom bar and the side rail.
+It opens the faucet's own site in a new browser tab. Everyone gets the same plain link (https, no query).
+It sends no wallet details or referrer. The wallet page itself never connects to the faucet.
 
 Not on the web yet: mining, science, updates and bug reports stay in the desktop wallet; the Pool tab shows the pool,
 not this computer.
