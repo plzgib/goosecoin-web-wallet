@@ -3,8 +3,23 @@
    reports, quitting) is hidden here; ui/ itself is not changed. The rules key on the screens' commands (data-act) and
    ids, which stay put when the desktop's look changes. goose-web.js puts the class "web" on <html>. */
 
-/* tabs: Wallet, Pool, Leaderboard, Explorer and Settings (Mine and Science run on the PC) */
+/* tabs: Wallet, Pool, Faucet when configured, Leaderboard, Explorer and Settings (Mine and Science run on the PC) */
 .web .nav[data-tab="mine"], .web .nav[data-tab="science"] { display: none !important; }
+.web[dir="rtl"] .nav[target="_blank"] svg { transform: scaleX(-1); }
+
+/* Give longer names more of the phone's width. The bar grows taller when a name wraps. */
+@media (max-width: 760px) {
+  .web .tabbar:has(.nav[target="_blank"]) .nav { flex: 1 1 auto; min-width: 40px; padding-inline: 2px; }
+  .web header.top .lang-btn { margin-top: 0; }
+}
+@media (max-width: 359px) {
+  .web .tabbar:has(.nav[target="_blank"]) .nav { font-size: 10px; padding-inline: 1px; }
+  .web .tabbar:has(.nav[target="_blank"]) .nav[data-tab="leaderboard"] span { font-size: inherit; }
+}
+@media (min-width: 761px) and (max-height: 700px) {
+  .web .rail:has(.nav[target="_blank"]) { overflow-y: auto; }
+  .web .rail:has(.nav[target="_blank"]) .nav { padding-block: 6px; gap: 3px; }
+}
 
 /* the Pool tab: what it says about this PC (its miner, its GPU, its tasks) and its links to the PC's own tabs; the pool's
    numbers, the miners list (with this wallet's own line) and team 79 stay */
@@ -46,6 +61,3 @@
 .web .card.st-tiles { grid-template-columns: minmax(0, 1fr) !important; }
 .web .st-tiles .st-link + .st-link { border-inline-start: 0; border-top: 2px solid var(--line); }
 .web :is(#s-err, #s-amt-msg.bad, #s-to-msg.bad)::first-letter { text-transform: uppercase; }
-
-/* the Wallet tab: the link to the faucet's own site, and the line beside it (faucet-link.js) */
-.web .w-faucet { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0; font-size: 13px; color: var(--mute); }
