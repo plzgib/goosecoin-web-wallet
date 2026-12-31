@@ -37,6 +37,11 @@ for (const code of packs) {
   w.window = w; vm.createContext(w);
   for (const f of ['i18n.js', code + '.js']) vm.runInContext(readFileSync(join(LANG, f), 'utf8'), w);
   w.GOOSE_I18N.use(code);
+  for (const s of ['Earned today', 'MINING · RANDOMX', 'MINERS ONLINE', 'BLOCKS TODAY', 'LUCK, 24 H',
+    'PAID TODAY', 'No active workers are listed for the last 3 days.']) {
+    check(w.GOOSE_I18N.word(s) != null, `${code}: no words for: ${s}`);
+  }
+  check(w.GOOSE_I18N.t('MH/s') === 'MH/s', `${code}: keep the hash rate unit`);
   for (const s of new Set(REFUSALS)) check(WAITING.includes(s) || w.GOOSE_I18N.word(s) != null, `${code}: no words for: ${s}`);
 }
 console.log(`web wallet words: ${ok} checks passed, ${bad} failed`);

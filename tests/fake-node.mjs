@@ -13,7 +13,7 @@ export class FakeNode {
   }
 
   account(addr) {
-    if (!this.accounts.has(addr)) this.accounts.set(addr, { balance: 0n, nonce: 0n });
+    if (!this.accounts.has(addr)) this.accounts.set(addr, { balance: 0n, nonce: 0n, held: [], vesting: [] });
     return this.accounts.get(addr);
   }
 
@@ -65,7 +65,7 @@ export class FakeNode {
     if (p === '/api/status') return { chain_id: this.chainId, height: `${this.height}`, time: '1800000000', ready: this.ready };
     if (p === '/api/account') {
       const a = this.account(q.get('addr'));
-      return { balance: `${a.balance}`, nonce: `${a.nonce}`, held: [], vesting: [] };
+      return { balance: `${a.balance}`, nonce: `${a.nonce}`, held: a.held, vesting: a.vesting };
     }
     if (p === '/api/history' && this.history) {
       const mine = [...this.blocks].filter(([, txs]) => txs.some((t) => t.from === q.get('addr') || t.to === q.get('addr')));

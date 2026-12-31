@@ -289,9 +289,47 @@ async function track(k, st, at) {
 }
 setInterval(tick, 15000);
 
+// As in the desktop's income.rs, compare two account snapshots, never the change in balance (which includes sends).
+// The browser has no payout history: count only the interval observed in this open wallet since local midnight.
+const localDay = () => new Date(Date.now()).setHours(0, 0, 0, 0);
+function observeDrips(raw, { height, drip, ready }) {
+  const day = localDay(), prev = past.income;
+  if (!ready || !drip || (prev && (height < prev.height || (height === prev.height && day === prev.day)))) return;
+  // A missing or malformed list cannot tell us that an earlier holding has finished paying.
+  if (![raw.vesting, raw.held].every((xs) => Array.isArray(xs) && xs.length <= 10000)) return;
+  const vest = raw.vesting.map((x) => ({ orig: dec(x.orig, 'orig'), left: dec(x.left, 'left') }));
+  if (vest.some((x) => x.left > x.orig)) return;
+  const held = raw.held.map((x) => ({ gross: dec(x.gross, 'gross'), release: dec(x.release, 'release') }));
+  let pool = 0n, vault = 0n, since = Math.floor(Date.now() / 1000);
+  if (prev?.day === day) {
+    ({ pool, vault, since } = prev);
+    // Paid-out tranches leave the front of the list. New ones join at the end.
+    let j = 0;
+    for (const x of prev.vest) {
+      const y = vest[j];
+      if (y && y.orig === x.orig && y.left <= x.left) { pool += x.left - y.left; j++; }
+      else pool += x.left;
+    }
+    for (const x of vest.slice(j)) pool += x.orig - x.left;
+    // A vault tranche is identified by release height. Include the final payment even after it disappears.
+    const last = prev.held.at(-1);
+    const paid = (x, h) => {
+      const blocks = BigInt(h) - x.release + 1n;
+      return blocks <= 0n ? 0n : blocks >= drip ? x.gross : x.gross * blocks / drip;
+    };
+    for (const x of prev.held) vault += paid(x, height) - paid(x, prev.height);
+    for (const x of held) if (!last || x.release > last.release) vault += paid(x, height) - paid(x, prev.height);
+  }
+  const today = { mining: '0', pool: show(pool), vault: show(vault) };
+  past.income = { day, height, vest, held, since, pool, vault, totals: { since, today, week: today, all: today } };
+}
+
 async function balanceOf(k, st, at) {
   const open = openSends(k, sends(), st);   // before the node is asked: one that lands meanwhile is in the one or the other
   const a = await account(k.addr, at);
+  if (keys === k) {
+    try { observeDrips(a.raw, st); } catch { /* invalid amounts: keep the previous sample */ }
+  }
   const owed = unpaid(k, open, a.nonce);
   return {
     balance_base: a.balance.toString(), balance_goose: show(a.balance), spendable_goose: show(a.balance > owed ? a.balance - owed : 0n),
@@ -472,7 +510,8 @@ async function history(k) {
 // a block's word, and its time, go before the list's.
 async function activity() {
   const k = need();
-  await history(k).catch(() => {});   // no answer: the blocks read before
+  // The screen asks for balance and activity together. Use that same account read for today's earnings.
+  await Promise.allSettled([history(k), past.balance]);
   still(k);
   const read = [...past.blocks.values()].flat(), ids = new Set(read.map((t) => t.id));
   const made = sends().filter((x) => own(k, x) && !ids.has(x.id)).reverse().map((x) => ({
@@ -483,7 +522,8 @@ async function activity() {
     ...(t.from === k.address ? { kind: 'sent', fee_goose: t.fee_goose, other: t.to } : { kind: 'received', other: t.from }),
     amount_goose: t.amount_goose, id: t.id, height: t.height, time: t.time, status: `in block ${t.height}`, old: t.height <= past.since,
   }));
-  return { items: [...made, ...rest].sort((a, b) => b.time - a.time) };
+  const totals = past.income?.day === localDay() ? past.income.totals : null;
+  return { items: [...made, ...rest].sort((a, b) => b.time - a.time), totals };
 }
 
 async function create(a, wordsBytes) {
@@ -655,7 +695,11 @@ const COMMANDS = {
   'wallet.import': importCopy,
   'wallet.recover': recover,
   'wallet.password': changePassword,
-  'wallet.balance': async () => { const k = need(), { at, st } = await held(); return balanceOf(k, st, at); },
+  'wallet.balance': () => {
+    const k = need();
+    past.balance = held().then(({ at, st }) => balanceOf(k, st, at));
+    return past.balance;
+  },
   'wallet.check_address': (a) => { const { bytes, ...v } = checkAddress(str(a, 'to')); return v; },
   'wallet.quote': async (a) => (await quote(a)).view,
   'wallet.send': send,
@@ -733,4 +777,10 @@ Object.defineProperty(window, 'goose', { value: Object.freeze({   // fixed: no l
   on(event, fn) { (listeners[event] = listeners[event] || []).push(fn); },
 }) });
 document.documentElement.classList.add('web');
+// CSS hides the desktop tabs, but a bookmark can still open them. Route it before the shared screen reads the hash.
+function webTab() {
+  if (/^#(mine|science)(\/|$)/.test(window.location?.hash)) window.history.replaceState(null, '', '#pool');
+}
+webTab();
+addEventListener('hashchange', webTab);
 tick();

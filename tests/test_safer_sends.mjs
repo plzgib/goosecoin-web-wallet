@@ -79,7 +79,9 @@ async function tab(backup = false) {
     for (const f of modules) cpSync(join(stage, f), join(dir, f));
     writeNet(dir, { ...net, backup: BACKUP });
   }
-  const t = { on: {}, timers: {}, window: {}, events: [] };
+  const location = { hash: '#mine' };
+  const history = { replaceState: (_, title, hash) => { location.hash = hash; } };
+  const t = { on: {}, timers: {}, window: { location, history }, events: [] };
   t.window.top = t.window.self = t.window;
   tabs.push(t);
   await here.run(t, () => import(`${pathToFileURL(join(dir, 'goose-web.js')).href}?tab=${Math.random()}`));
@@ -138,6 +140,109 @@ function pass(from, to) {
 }
 
 try {
+  {
+    const t = await start(), { location } = t.window;
+    check(location.hash === '#pool', 'a mining bookmark opens the pool on the web');
+    for (const hash of ['#science', '#mine/details', '#explorer/blocks']) {
+      location.hash = hash;
+      fire(t, 'hashchange');
+      check(location.hash === (hash.startsWith('#explorer') ? hash : '#pool'), `web destination for ${hash}`);
+    }
+  }
+
+  // The wallet screen requests both at once. Only drip payments count, never the balance or a transfer.
+  {
+    const initial = now;
+    now = new Date(2026, 11, 30, 23, 55).getTime();
+    const t = await start(), a = node.account(t.me);
+    const sample = async (height, left, pool, vault, what) => {
+      node.height = height;
+      a.vesting = left == null ? undefined : left === 0 ? [] : [{ orig: String(10n * COIN), left: String(BigInt(left) * COIN) }];
+      const [balance, activity] = await Promise.all([t.call('wallet.balance'), t.call('wallet.activity')]);
+      const day = activity.totals?.today;
+      check(!balance.error && day?.pool === String(pool) && day?.vault === String(vault) && day?.mining === '0' &&
+        activity.items.length === 0, `${what}: expected pool ${pool}, vault ${vault}, got ${JSON.stringify(day)}`);
+    };
+    a.balance = 59n * COIN;
+    await sample(4, 10, 0, 0, 'unpaid pool holding');
+    a.balance += COIN;
+    await sample(5, 9, 1, 0, 'one GOOSE unlocked');
+    await sample(5, 9, 1, 0, 'duplicate look');
+    await sample(4, 10, 1, 0, 'older reply');
+    await sample(6, null, 1, 0, 'missing vesting list is not a final payment');
+    a.balance += 8n * COIN;
+    a.held = [{ gross: String(2880n * COIN), release: '7' }];
+    await sample(7, 8, 2, 1, 'both drips and an unrelated credit');
+    now = new Date(2026, 11, 31, 0, 0).getTime();
+    const midnight = await t.call('wallet.activity');
+    check((midnight.totals?.today?.pool ?? '0') === '0',
+      'yesterday is not shown while waiting for the first look after midnight');
+    await sample(8, 7, 0, 0, 'first look of the local day establishes the baseline');
+    await sample(9, 6, 1, 1, 'new day');
+    await sample(15, 0, 7, 7, 'last pool payment removes its tranche');
+    now = initial;
+  }
+
+  // A POST can reach a node even when the browser cannot read its reply. Only a lookup can confirm it.
+  for (const result of ['accepted', 'refused', 'malformed', 'ambiguous', 'delayed']) {
+    const { t, a, b, bodies } = await pools(), fetch = globalThis.fetch, timeout = AbortSignal.timeout;
+    const delayed = result === 'delayed', accepted = result === 'accepted';
+    const alarms = new Map();
+    AbortSignal.timeout = (ms) => {
+      const timer = new AbortController();
+      alarms.set(timer.signal, { timer, ms });
+      return timer.signal;
+    };
+    let failRead = false;
+    globalThis.fetch = async (url, o) => {
+      const path = new URL(url).pathname;
+      if (path !== '/api/tx' && !(failRead && path === '/api/account')) return fetch(url, o);
+      if (accepted) return fetch(url, o);
+      if (posts(o)) {
+        if (result === 'refused') a.account(t.me).balance = 0n;
+        await fetch(url, o);
+      }
+      if (delayed) {
+        const { timer, ms } = alarms.get(o.signal);
+        check(ms === 15000, 'a stalled request has a 15 second deadline');
+        return new Promise((_, reject) => {
+          o.signal.addEventListener('abort', () => reject(o.signal.reason), { once: true });
+          queueMicrotask(() => timer.abort(new DOMException('late', 'TimeoutError')));
+        });
+      }
+      if (result === 'refused') return Response.json({ error: 'refused' }, { status: 400 });
+      return result === 'malformed' ? new Response('{') : Response.json({ status: 'maybe' });
+    };
+    try {
+      const s = await send(t);
+      check(s.status === 'on its way' && (accepted ? !s.warnings.length : /do not send it again/.test(s.warnings[0])),
+        `${result}: the screen distinguishes a witnessed send from an uncertain one`);
+      failRead = true;
+      const balance = await t.call('wallet.balance');
+      check(accepted ? balance.balance_goose === '100' : !!balance.error, `${result}: never invent a balance`);
+      check(bodies(a).length === 1 && bodies(b).length === 0, `${result}: no POST replay on a failed reply`);
+    } finally {
+      globalThis.fetch = fetch;
+      AbortSignal.timeout = timeout;
+    }
+    if (result === 'refused') {
+      await minutes(t, 11);
+      check((await statuses(t)).join() === 'refused (not_taken)', 'only repeated unknown replies establish refusal');
+    } else {
+      a.mine(); await t.tick();
+      check((await statuses(t)).join() === 'in block 4' && got(a) === 1n, `${result}: a later block settles exactly once`);
+    }
+  }
+  for (const code of [502, 503, 504]) {
+    const { t, a, b, bodies } = await pools();
+    await send(t);
+    a.down = code;
+    check((await t.call('chain.status')).source === BACKUP, `${code}: read moves to the backup`);
+    a.down = 0; b.down = code;
+    check((await t.call('chain.status')).source === PRIMARY && bodies().length === 1,
+      `${code}: reads return to the primary without replaying a send`);
+  }
+
   // The screen reads pool health after looking for the chain.
   const health = async (t) => (await t.call('pool.health')).warning;
   const look = async (t, ms = 0) => {
