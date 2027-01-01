@@ -134,7 +134,7 @@ leave one out, and a node that lies can make up a whole block with sends in it: 
 does. What was in the chain already when the wallet first read that list is marked `old`: the screens show it, and never
 announce it as new, however late it is read. Sends of another wallet that used this browser before are not shown.
 Payouts of the goose pool and the science vault are part of a block, not sends: the balance counts them, and Activity
-has no line for them. **Earned today** counts pool and vault payments observed between account reads while this
+has no line for them. **Earned today** counts pool and vault payments observed between confirmed account snapshots while this
 wallet is open. The first reading after opening or after local midnight starts the count. The page has no record
 of earlier payments, and a payout that starts and finishes between readings can be missed.
 

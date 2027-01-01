@@ -10,7 +10,12 @@ const u64 = (raw, at) => BigInt('0x' + W.hex(raw.slice(at, at + 8).reverse()));
 export class FakeNode {
   constructor(net, chainId) {
     Object.assign(this, { net, chainId, height: 3, ready: true, accounts: new Map(), waiting: new Map(), mined: new Map(), blocks: new Map(), history: true, posts: [], asked: [], blind: false });
+    this.rules = { DAY_BLOCKS: '2880', VAULT_DRIP_BLOCKS: '2880' };
+    this.tips = new Map();
   }
+
+  get tip() { return this.tips.get(this.height) ?? this.height.toString(16).padStart(64, '0'); }
+  set tip(id) { this.tips.set(this.height, id); }
 
   account(addr) {
     if (!this.accounts.has(addr)) this.accounts.set(addr, { balance: 0n, nonce: 0n, held: [], vesting: [] });
@@ -62,7 +67,8 @@ export class FakeNode {
   answer(url, body) {
     const { pathname: p, searchParams: q } = new URL(url);
     this.asked.push(p);
-    if (p === '/api/status') return { chain_id: this.chainId, height: `${this.height}`, time: '1800000000', ready: this.ready };
+    if (p === '/api/status') return { chain_id: this.chainId, height: `${this.height}`, time: '1800000000', ready: this.ready,
+      tip: this.tip, rules: this.rules };
     if (p === '/api/account') {
       const a = this.account(q.get('addr'));
       return { balance: `${a.balance}`, nonce: `${a.nonce}`, held: a.held, vesting: a.vesting };
@@ -71,7 +77,11 @@ export class FakeNode {
       const mine = [...this.blocks].filter(([, txs]) => txs.some((t) => t.from === q.get('addr') || t.to === q.get('addr')));
       return { ok: true, height: `${this.height}`, heights: mine.map(([h]) => `${h}`).reverse().slice(0, 50) };
     }
-    if (p === '/api/block' && this.blocks.has(Number(q.get('height')))) return this.block(Number(q.get('height')));
+    if (p === '/api/block') {
+      const h = Number(q.get('height'));
+      if (this.blocks.has(h)) return this.block(h);
+      if (h <= this.height && this.tips.has(h)) return { id: this.tips.get(h), height: String(h) };
+    }
     if (p === '/api/quote') return { enough: true };   // a node's word: the page must not need it
     if (p === '/api/tx' && body) return { status: this.offer(W.unhex(JSON.parse(body).tx)) };
     if (p === '/api/tx') {

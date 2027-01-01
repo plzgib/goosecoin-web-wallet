@@ -94,14 +94,18 @@ async function tab(backup = false) {
   return t;
 }
 // A new world: one tab with a new wallet that holds 100 GOOSE.
-async function start(backup) {
+async function start(backup, fixture) {
   tabs = []; data = new Map(); tails = new Map(); dropped = () => false; outage = () => 0; noMemory = false; navigator.locks = locks;
   node = new FakeNode(NET, CHAIN);
+  if (fixture) {
+    node.height = fixture.height;
+    onAccount((addr) => Object.assign(node.account(addr), { balance: 100n * COIN, ...fixture.fields }));
+  }
   route = (url) => backup && new URL(url).origin === BACKUP ? backup : node;
   const t = await tab(!!backup);
   t.address = (await t.call('wallet.create', { password: PW })).address;
   t.me = W.hex(W.decodeAddress(t.address));
-  node.account(t.me).balance = 100n * COIN;
+  node.account(t.me).balance = fixture?.fields.balance ?? 100n * COIN;
   if (backup) backup.account(t.me).balance = 100n * COIN;
   await settle();
   return t;
@@ -139,6 +143,303 @@ function pass(from, to) {
   for (const key of ['blocks', 'mined', 'waiting']) to[key] = new Map(from[key]);
 }
 
+const tranche = (orig, left = orig) => ({ orig: String(orig), left: String(left) });
+const heldTranche = (gross, release) => ({ gross: String(gross), release: String(release) });
+const poolOrig = 144n * COIN;
+const poolAt = (paid = 0n) => [tranche(poolOrig, poolOrig - paid)];
+const earned = async (t, pool, vault, what) => {
+  const { totals } = await t.call('wallet.activity');
+  const today = totals?.today;
+  check(today?.pool === pool && today?.vault === vault,
+    `${what}: expected pool ${pool}, vault ${vault}, got ${JSON.stringify(today)}`);
+};
+async function look(t) {
+  await t.call('wallet.balance');
+  await settle();
+}
+async function earningsWallet(height, fields, backup) {
+  const t = await start(backup, { height, fields });
+  await look(t);
+  return { t, a: node.account(t.me) };
+}
+// Change the node after the first status has answered, just as it is about to read the account.
+function onAccount(change) {
+  outage = (url) => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname === '/api/account') {
+      outage = () => 0;
+      change(searchParams.get('addr'));
+    }
+    return 0;
+  };
+}
+// Capture the first status response requested after the account read, then control when it arrives.
+function holdConfirmation() {
+  const fetch = globalThis.fetch;
+  let sawAccount = false, finish;
+  globalThis.fetch = async (url, opts) => {
+    const path = new URL(url).pathname;
+    if (path === '/api/account') sawAccount = true;
+    const response = fetch(url, opts);
+    if (path !== '/api/status' || !sawAccount) return response;
+    globalThis.fetch = fetch;
+    return new Promise((resolve, reject) => {
+      finish = (status) => resolve(status ? new Response(null, { status }) : response);
+      opts.signal.addEventListener('abort', () => reject(opts.signal.reason), { once: true });
+    });
+  };
+  return { get started() { return !!finish; }, release: (status) => finish?.(status), restore: () => { globalThis.fetch = fetch; } };
+}
+async function within(p) {
+  let timer;
+  try {
+    return await Promise.race([p, new Promise((resolve) => { timer = real.setTimeout(resolve, 1000); })]);
+  } finally { clearTimeout(timer); }
+}
+
+async function earnedBranchChanges() {
+  for (const branch of ['fork', 'unknown', 'same']) {
+    const { t, a } = await earningsWallet(5760, { vesting: poolAt() });
+    node.height = 5761;
+    if (branch === 'same') node.tips.set(node.height, node.tip);   // the node can answer which block is still best
+    a.vesting = poolAt(4998611n);
+    await look(t);
+    await earned(t, '0.04998611', '0', '2,879 presence heights on the old branch');
+    if (branch === 'fork') node.tip = 'ab'.repeat(32);   // the old tip at 5761 is no longer best
+    for (const [height, paid, expected, impossible] of [
+      [5762, 10000000n, '0.1', '0.04998611'],
+      [5763, 15000000n, '0.15', '0.09998611'],
+      [5764, 20000000n, '0.2', '0.14998611'],
+    ]) {
+      node.height = height;
+      a.vesting = poolAt(paid);
+      await look(t);
+      await earned(t, branch === 'same' ? impossible : expected, '0', `presence payment at ${height}, branch ${branch}`);
+    }
+  }
+  for (const known of [true, false]) {
+    const { t, a } = await earningsWallet(5760, { vesting: poolAt() });
+    node.height = 5761;
+    a.vesting = poolAt(2000000n);
+    await look(t);
+    await earned(t, '0.02', '0', 'payment from the old 144 GOOSE holding');
+    if (known) node.tip = 'ab'.repeat(32);   // without a block answer, the orphaning is ambiguous
+    const orig = 143n * COIN;
+    for (const [height, paid, expected] of [
+      [5763, 3972222n, known ? '0.03972222' : '0.05972222'],
+      [5764, 5958333n, known ? '0.05958333' : '0.07958333'],
+    ]) {
+      node.height = height;
+      a.vesting = [tranche(orig, orig - paid)];
+      await look(t);
+      await earned(t, expected, '0', `paid holding replaced at ${height}, fork ${known ? 'proven' : 'unknown'}`);
+    }
+  }
+  for (const rollback of [5760, 5759]) {
+    const { t, a } = await earningsWallet(5760, { vesting: poolAt() });
+    node.height = 5762;
+    a.vesting = poolAt(6000000n);
+    const held = holdConfirmation();
+    try {
+      const older = t.call('wallet.balance');
+      await settle();
+      node.height = rollback;
+      a.vesting = poolAt();
+      await look(t);
+      held.release();
+      await older;
+      await settle();
+      await earned(t, '0', '0', `rollback to ${rollback} invalidates a pending confirmation`);
+      node.height = 5763;
+      await look(t);
+      await earned(t, '0', '0', `no earnings at 5763 after rollback to ${rollback}`);
+    } finally { held.release(); held.restore(); }
+  }
+}
+
+async function earnedSnapshots() {
+  {
+    const { t, a } = await earningsWallet(5000, { vesting: poolAt() });
+    node.height++;
+    a.balance += 1986110n;
+    a.vesting = [tranche(143n * COIN, 143n * COIN - 1986110n)];
+    await look(t);
+    await earned(t, '0.0198611', '0', 'replacement credits the new tranche payment');
+    node.height++;
+    await look(t);
+    await earned(t, '0.0198611', '0', 'unchanged holdings at a later height');
+    for (const orig of [142n * COIN, 141n * COIN]) {
+      node.height++;
+      a.vesting = [tranche(orig, orig - COIN)];
+      await look(t);
+      await earned(t, '0.0198611', '0', `replacement with impossible payments (orig ${orig})`);
+    }
+  }
+  {
+    const { t, a } = await earningsWallet(2977, { held: [heldTranche(288n * COIN, 100)] });
+    node.height = 2978;
+    onAccount(() => { node.height = 2979; a.held = []; a.balance += COIN / 5n; });
+    await look(t);
+    await earned(t, '0', '0', 'split vault read leaves the baseline in place');
+    await look(t);
+    await earned(t, '0', '0.2', 'next consistent read counts both vault payments');
+    node.height += 3;
+    await look(t);
+    await earned(t, '0', '0.2', 'final vault payment remains counted three blocks later');
+  }
+  {
+    const { t, a } = await earningsWallet(2880, { vesting: poolAt() });
+    node.height = 2881;
+    onAccount(() => { node.height = 2882; a.vesting = poolAt(6000000n); a.balance += 6000000n; });
+    await look(t);
+    await earned(t, '0', '0', 'split pool read leaves the baseline in place');
+    await look(t);
+    await earned(t, '0.06', '0', 'next consistent read counts both pool payments');
+    node.height += 2;
+    a.vesting = poolAt(12000000n);
+    a.balance += 6000000n;
+    await look(t);
+    await earned(t, '0.12', '0', 'two pool payments between consistent reads');
+    node.height++;
+    await look(t);
+    await earned(t, '0.12', '0', 'no change at a later height');
+    node.height++;
+    a.vesting = poolAt(22000000n);
+    await look(t);
+    await earned(t, '0.12', '0', 'impossible drop in a matching pool tranche');
+  }
+  {
+    const { t, a } = await earningsWallet(2880, { vesting: poolAt() });
+    node.height++;
+    a.vesting = poolAt(3000000n);
+    onAccount(() => { node.tip = 'ab'.repeat(32); });
+    await look(t);
+    await earned(t, '0', '0', 'a tip change at the same height drops the look');
+    a.vesting = poolAt(2000000n);
+    await look(t);
+    await earned(t, '0.02', '0', 'same height on the new tip can confirm');
+    const statusReads = () => node.asked.filter((path) => path === '/api/status').length;
+    for (const [height, vesting, label, status] of [
+      [2881, poolAt(), 'duplicate look'],
+      [2880, poolAt(), 'older reply'],
+      [2882, undefined, 'missing vesting'],
+      [2882, [tranche(poolOrig, poolOrig + 1n)], 'malformed vesting'],
+      [2882, poolAt(), 'missing tip', { tip: '' }],
+      [2882, poolAt(), 'not ready', { ready: false }],
+      [2882, poolAt(), 'missing DAY_BLOCKS', { rules: { VAULT_DRIP_BLOCKS: '2880' } }],
+      [2882, poolAt(), 'missing vault drip length', { rules: { DAY_BLOCKS: '2880' } }],
+    ]) {
+      node.height = height;
+      a.vesting = vesting;
+      const before = statusReads(), rules = node.rules, tip = node.tip;
+      Object.assign(node, status);
+      await look(t);
+      check(statusReads() === before + 1, `${label} needs no confirming read`);
+      Object.assign(node, { ready: true, rules, tip });
+    }
+    await earned(t, '0.02', '0', 'unusable samples leave the baseline in place');
+  }
+  {
+    const { t, a } = await earningsWallet(2880, { held: [heldTranche(288n * COIN, 2880)] });
+    node.height++;
+    a.held = [];
+    await look(t);
+    await earned(t, '0', '0', 'vault tranche disappears before it can finish');
+    node.height += 2880;
+    await look(t);
+    await earned(t, '0', '0', 'vanished vault tranche is not credited later');
+  }
+  {
+    const { t, a } = await earningsWallet(2880, { held: [heldTranche(288n * COIN, 2880)] });
+    node.height++;
+    a.held = [heldTranche(576n * COIN, 2880)];
+    await look(t);
+    await earned(t, '0', '0.2', 'a vault tranche changing gross at the same release is a different tranche');
+  }
+  for (const reorg of [false, true]) {
+    const { t, a } = await earningsWallet(2880, { vesting: poolAt() });
+    node.height = reorg ? 2883 : 2882;
+    a.vesting = poolAt(reorg ? 9000000n : 6000000n);
+    const held = holdConfirmation();
+    try {
+      const older = t.call('wallet.balance');
+      await settle();
+      check(held.started, `older observation has a pending confirmation (reorg=${reorg})`);
+      held.restore();   // only the old reply is delayed
+      node.height = reorg ? 2882 : 2883;
+      if (reorg) node.tip = 'cd'.repeat(32);
+      a.vesting = poolAt(2000000n);
+      await look(t);
+      held.release();
+      await older;
+      await settle();
+      await earned(t, '0.02', '0', `late observation cannot replace the newer baseline (reorg=${reorg})`);
+      node.height++;
+      a.vesting = poolAt(3000000n);
+      await look(t);
+      await earned(t, '0.03', '0', `next observation uses the newer baseline (reorg=${reorg})`);
+    } finally { held.release(); held.restore(); }
+  }
+  for (const backgroundFirst of [true, false]) {
+    const { t, a } = await earningsWallet(2880, { vesting: poolAt() });
+    const label = backgroundFirst ? 'background first' : 'foreground first';
+    const published = [];
+    t.window.goose.on('balance', (b) => published.push(b.spendable_goose));
+    const foreground = () => Promise.all([t.call('wallet.balance'), t.call('wallet.activity')]).then(([b, activity]) => {
+      published.push(b.spendable_goose);
+      return !activity.error && b.spendable_goose;
+    });
+    const background = () => t.tick().then(() => published.at(-1));
+    node.height = 2882;
+    Object.assign(a, { balance: 10006000000n, vesting: poolAt(6000000n) });
+    const held = holdConfirmation();
+    try {
+      const older = (backgroundFirst ? background : foreground)();
+      await settle();
+      check(held.started, `${label}: confirmation is held open`);
+      held.restore();
+      check(await within(older) === '100.06', `${label}: older balance and Activity or tick event finish before confirmation`);
+      node.height++;
+      Object.assign(a, { balance: 10009000000n, vesting: poolAt(9000000n) });
+      const newer = (backgroundFirst ? foreground : background)();
+      check(await within(newer) === '100.09', `${label}: newer balance and Activity or tick event finish before confirmation`);
+      held.release();
+      await Promise.all([older, newer]);
+      await settle();
+      check(published.join() === '100.06,100.09', `${label}: published Available in order, got ${published.join()}`);
+    } finally { held.release(); held.restore(); }
+  }
+  for (const failure of [503, 'silent']) {
+    const { t, a } = await earningsWallet(2880, { vesting: poolAt() }, new FakeNode(NET, CHAIN));
+    node.height++;
+    Object.assign(a, { balance: 10003000000n, vesting: poolAt(3000000n) });
+    const held = holdConfirmation();
+    try {
+      const balance = t.call('wallet.balance'), activity = t.call('wallet.activity');
+      const result = await within(Promise.all([balance, activity]));
+      check(held.started, `${failure}: the confirmation was requested`);
+      check(result?.[0].spendable_goose === '100.03' && !result[1].error,
+        `${failure}: balance and Activity answer while confirmation is still open`);
+      if (failure === 503) held.release(failure);
+      held.restore();
+      await settle();
+      await earned(t, '0', '0', `${failure}: unconfirmed earnings leave the baseline in place`);
+      node.asked.length = 0;
+      const quote = await t.call('wallet.quote', { to, amount: '1' });
+      check(quote.enough && node.asked.join() === '/api/status,/api/status,/api/account',
+        `${failure}: same quote requests as fccca1b, got ${node.asked.join()}`);
+      node.asked.length = 0;
+      const sent = await send(t);
+      check(!sent.error && node.asked.join() === '/api/status,/api/status,/api/account,/api/status,/api/account,/api/tx,/api/tx',
+        `${failure}: same send requests as fccca1b, got ${node.asked.join()}`);
+      node.height++;
+      a.vesting = poolAt(4000000n);
+      await look(t);
+      await earned(t, '0.04', '0', `${failure}: next confirmed look counts the whole interval`);
+    } finally { if (failure === 503) held.release(failure); held.restore(); }
+  }
+}
+
 try {
   {
     const t = await start(), { location } = t.window;
@@ -155,10 +456,13 @@ try {
     const initial = now;
     now = new Date(2026, 11, 30, 23, 55).getTime();
     const t = await start(), a = node.account(t.me);
+    node.rules.DAY_BLOCKS = '10';
     const sample = async (height, left, pool, vault, what) => {
       node.height = height;
       a.vesting = left == null ? undefined : left === 0 ? [] : [{ orig: String(10n * COIN), left: String(BigInt(left) * COIN) }];
-      const [balance, activity] = await Promise.all([t.call('wallet.balance'), t.call('wallet.activity')]);
+      const [balance] = await Promise.all([t.call('wallet.balance'), t.call('wallet.activity')]);
+      await settle();
+      const activity = await t.call('wallet.activity');
       const day = activity.totals?.today;
       check(!balance.error && day?.pool === String(pool) && day?.vault === String(vault) && day?.mining === '0' &&
         activity.items.length === 0, `${what}: expected pool ${pool}, vault ${vault}, got ${JSON.stringify(day)}`);
@@ -182,6 +486,8 @@ try {
     await sample(15, 0, 7, 7, 'last pool payment removes its tranche');
     now = initial;
   }
+  await earnedSnapshots();
+  await earnedBranchChanges();
 
   // A POST can reach a node even when the browser cannot read its reply. Only a lookup can confirm it.
   for (const result of ['accepted', 'refused', 'malformed', 'ambiguous', 'delayed']) {
