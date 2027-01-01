@@ -138,6 +138,14 @@ has no line for them. **Earned today** counts pool and vault payments observed b
 wallet is open. The first reading after opening or after local midnight starts the count. The page has no record
 of earlier payments, and a payout that starts and finishes between readings can be missed.
 
+Known issue, display only: after a chain fork, **Earned today** can be off by a few cents, usually low, until the next day.
+It affects the display only, not the balance or sends.
+
+- The wallet is opened late, one block after a fork: it shows +0.00, +0.05, +0.10 where +0.05, +0.10, +0.15 is right.
+- A final pool payment lands on a fork: it shows +0.04 where +0.10 is right.
+- A holding is replaced on a proven fork after 0.05 was paid: it shows +0.00 where 0.0993 was earned.
+- When the block lookup fails, the old branch's 0.02 can stay in the total.
+
 With an address in `FAUCET`, the Faucet tab sits between Pool and Leaderboard on the bottom bar and the side rail.
 It opens the faucet's own site in a new browser tab. Everyone gets the same plain link (https, no query).
 It sends no wallet details or referrer. The wallet page itself never connects to the faucet.
