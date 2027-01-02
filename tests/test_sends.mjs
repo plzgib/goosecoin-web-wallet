@@ -341,9 +341,14 @@ const asks = async (fn) => { const from = asked.length; await fn(); return asked
 
     await G.call('wallet.lock');
     const late = await unlock();
+    const previous = worker;
     await expire();
-    await reply(true);   // deliver a valid key even though the worker was ended
-    check(worker && tooLong.test(late()) && await state() === 'locked', 'a valid key delivered after the limit leaves the wallet locked');
+    const waiting = await unlock();
+    previous.reply(true);   // deliver the old result while the next attempt is still running
+    await nextTurn();
+    check(tooLong.test(late()) && waiting() === undefined && await state() === 'locked', 'a late result cannot open the next attempt');
+    await expire();
+    check(tooLong.test(waiting()) && await state() === 'locked', 'the next attempt still has its own timeout');
 
     const broken = await unlock(), [timer] = limits;
     worker?.onerror({});

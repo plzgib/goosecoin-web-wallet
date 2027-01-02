@@ -289,9 +289,98 @@ async function track(k, st, at) {
 }
 setInterval(tick, 15000);
 
+// As in the desktop's income.rs, compare two account snapshots, never the change in balance (which includes sends).
+// The browser has no payout history: count only the interval observed in this open wallet since local midnight.
+const localDay = () => new Date(Date.now()).setHours(0, 0, 0, 0);
+function poolDrips(prev, vest, height, dayBlocks) {
+  const n = BigInt(height - prev.height);
+  const rate = (x) => x.orig / dayBlocks || 1n;   // C3: at most the full presence rate
+  const listed = new Set(vest.map((x) => x.orig)), catchUp = [];
+  let j = 0, pool = prev.pool, orphaned = 0n;
+  // Paid-out tranches leave the front of the list. New ones join at the end.
+  for (const x of prev.vest) {
+    const y = vest[j], perBlock = rate(x), cap = n * perBlock;
+    const window = BigInt(height - x.from) * perBlock;
+    if (y && y.orig === x.orig && y.left <= x.left) {
+      const paid = x.left - y.left;
+      y.from = x.from;
+      y.credit = x.credit;
+      if (paid <= cap) {
+        pool += paid;
+        y.credit += paid;
+        if (paid) y.spare = cap - paid < perBlock ? cap - paid : perBlock;
+      }
+      // On a fork, changed presence can also change payments before the last look.
+      else if (x.credit + paid <= window) catchUp.push([y, paid, paid - cap <= x.spare]);
+      j++;
+    } else if (x.left <= cap) pool += x.left;
+    // A fork can orphan the credit of a missing holding that could not have finished paying.
+    else if (!listed.has(x.orig) && x.credit + x.left > window) orphaned += x.credit;
+  }
+  for (const x of vest.slice(j)) {
+    const paid = x.orig - x.left;
+    x.from = prev.height;
+    if (paid <= n * rate(x)) { pool += paid; x.credit = paid; }
+  }
+  return { pool, orphaned, catchUp };
+}
+
+async function observeDrips(raw, { height, raw: s }, at, look) {
+  const p = past, day = localDay(), prev = p.income;
+  const { tip, rules } = s;
+  if (s.ready !== true || typeof tip !== 'string' || !/^[0-9a-f]{64}$/.test(tip)
+    || (prev && (height < prev.height || (height === prev.height && day === prev.day)))) return;
+  const drip = dec(rules?.VAULT_DRIP_BLOCKS, 'drip'), dayBlocks = dec(rules?.DAY_BLOCKS, 'day blocks');
+  if (!drip || !dayBlocks) return;
+  // A missing or malformed list cannot tell us that an earlier holding has finished paying.
+  if (![raw.vesting, raw.held].every((xs) => Array.isArray(xs) && xs.length <= 10000)) return;
+  const vest = raw.vesting.map((x) => ({ orig: dec(x.orig, 'orig'), left: dec(x.left, 'left'), from: height, credit: 0n, spare: 0n }));
+  if (vest.some((x) => x.left > x.orig)) return;
+  const held = raw.held.map((x) => ({ gross: dec(x.gross, 'gross'), release: dec(x.release, 'release') }));
+  let pool = 0n, vault = 0n, since = Math.floor(Date.now() / 1000);
+  if (prev?.day === day) {
+    const changes = poolDrips(prev, vest, height, dayBlocks);
+    pool = changes.pool;
+    if (changes.orphaned || changes.catchUp.length) {
+      // Check continuity on the same node, inside the status bracket.
+      const block = await ask('/api/block?height=' + prev.height, 'the node', undefined, at).catch(() => null);
+      const b = block?.o;
+      const fork = block?.status === 200 && b?.height === String(prev.height)
+        && typeof b.id === 'string' && /^[0-9a-f]{64}$/.test(b.id) ? b.id !== prev.tip : null;
+      if (fork) pool -= changes.orphaned;
+      for (const [x, paid, fitsSpare] of changes.catchUp) {
+        // Without a block answer, use only spare allowance from the preceding paid interval.
+        if (fork || (fork === null && fitsSpare)) { pool += paid; x.credit += paid; }
+      }
+    }
+  }
+  if (look !== p.incomeLook) return;
+  // The account has no height. Confirm it between matching tips, without touching the pool check used by sends.
+  const { status: code, o } = await ask('/api/status', 'the node', undefined, at);
+  if (look !== p.incomeLook || code !== 200 || o?.ready !== true || o.tip !== tip || dec(o.height, 'height') !== BigInt(height)) return;
+  if (prev?.day === day) {
+    ({ vault, since } = prev);
+    const paid = (x, h) => {
+      const blocks = BigInt(h) - x.release + 1n;
+      return blocks <= 0n ? 0n : blocks >= drip ? x.gross : x.gross * blocks / drip;
+    };
+    const listed = new Set(held.map((x) => `${x.release}:${x.gross}`));
+    for (const x of held) vault += paid(x, height) - paid(x, prev.height);
+    for (const x of prev.held) {
+      // A missing tranche counts only if it had enough blocks to finish.
+      if (!listed.has(`${x.release}:${x.gross}`) && paid(x, height) === x.gross) vault += x.gross - paid(x, prev.height);
+    }
+  }
+  const today = { mining: '0', pool: show(pool), vault: show(vault) };
+  p.income = { day, height, tip, vest, held, since, pool, vault, totals: { since, today, week: today, all: today } };
+}
+
 async function balanceOf(k, st, at) {
+  const p = past, look = (p.incomeLook || 0) + 1;
+  p.incomeLook = look;   // even a newer look that cannot advance the baseline invalidates an older confirmation
   const open = openSends(k, sends(), st);   // before the node is asked: one that lands meanwhile is in the one or the other
   const a = await account(k.addr, at);
+  if (keys === k && look === p.incomeLook) observeDrips(a.raw, st, at, look).catch(() => {});   // keep the previous sample on error
   const owed = unpaid(k, open, a.nonce);
   return {
     balance_base: a.balance.toString(), balance_goose: show(a.balance), spendable_goose: show(a.balance > owed ? a.balance - owed : 0n),
@@ -472,7 +561,8 @@ async function history(k) {
 // a block's word, and its time, go before the list's.
 async function activity() {
   const k = need();
-  await history(k).catch(() => {});   // no answer: the blocks read before
+  // The screen asks for balance and activity together. Today's earnings use the latest confirmed account snapshot.
+  await Promise.allSettled([history(k), past.balance]);
   still(k);
   const read = [...past.blocks.values()].flat(), ids = new Set(read.map((t) => t.id));
   const made = sends().filter((x) => own(k, x) && !ids.has(x.id)).reverse().map((x) => ({
@@ -483,7 +573,8 @@ async function activity() {
     ...(t.from === k.address ? { kind: 'sent', fee_goose: t.fee_goose, other: t.to } : { kind: 'received', other: t.from }),
     amount_goose: t.amount_goose, id: t.id, height: t.height, time: t.time, status: `in block ${t.height}`, old: t.height <= past.since,
   }));
-  return { items: [...made, ...rest].sort((a, b) => b.time - a.time) };
+  const totals = past.income?.day === localDay() ? past.income.totals : null;
+  return { items: [...made, ...rest].sort((a, b) => b.time - a.time), totals };
 }
 
 async function create(a, wordsBytes) {
@@ -655,7 +746,11 @@ const COMMANDS = {
   'wallet.import': importCopy,
   'wallet.recover': recover,
   'wallet.password': changePassword,
-  'wallet.balance': async () => { const k = need(), { at, st } = await held(); return balanceOf(k, st, at); },
+  'wallet.balance': () => {
+    const k = need();
+    past.balance = held().then(({ at, st }) => balanceOf(k, st, at));
+    return past.balance;
+  },
   'wallet.check_address': (a) => { const { bytes, ...v } = checkAddress(str(a, 'to')); return v; },
   'wallet.quote': async (a) => (await quote(a)).view,
   'wallet.send': send,
@@ -733,4 +828,10 @@ Object.defineProperty(window, 'goose', { value: Object.freeze({   // fixed: no l
   on(event, fn) { (listeners[event] = listeners[event] || []).push(fn); },
 }) });
 document.documentElement.classList.add('web');
+// CSS hides the desktop tabs, but a bookmark can still open them. Route it before the shared screen reads the hash.
+function webTab() {
+  if (/^#(mine|science)(\/|$)/.test(window.location?.hash)) window.history.replaceState(null, '', '#pool');
+}
+webTab();
+addEventListener('hashchange', webTab);
 tick();
